@@ -571,3 +571,63 @@
   }
 }
 
+/* ============================================================
+   Aesthetic Pink Maintenance Mode Screen
+   ============================================================ */
+@keyframes blushOrbDrift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(18px, -22px, 0) scale(1.06);
+  }
+}
+
+@keyframes blushPulseRing {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.35;
+  }
+}
+
+@keyframes petalFloat {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg);
+    opacity: 0.65;
+  }
+  50% {
+    transform: translateY(-10px) rotate(10deg);
+    opacity: 1;
+  }
+}
+
+.maintenance-orb {
+  animation: blushOrbDrift 10s ease-in-out infinite;
+}
+
+.maintenance-orb-slow {
+  animation: blushOrbDrift 14s ease-in-out infinite reverse;
+}
+
+.maintenance-ring {
+  animation: blushPulseRing 3.4s ease-in-out infinite;
+}
+
+.maintenance-petal {
+  animation: petalFloat 4.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .maintenance-orb,
+  .maintenance-orb-slow,
+  .maintenance-ring,
+  .maintenance-petal {
+    animation: none;
+  }
+}
+
+

@@ -342,6 +342,7 @@ function escapeHtml(input: string): string {
 const DESIGN_ALLOWED_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.pdf', '.svg', '.ai', '.psd', '.doc', '.docx']);
 const IMAGE_ALLOWED_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 const RECEIPT_ALLOWED_EXTS = new Set(['.jpg', '.jpeg', '.png', '.pdf']);
+const AUDIO_ALLOWED_EXTS = new Set(['.mp3', '.ogg', '.wav', '.m4a']);
 
 const uploadMiddleware = multer({
   storage: multer.memoryStorage(),
@@ -531,6 +532,40 @@ async function startServer() {
     });
   });
 
+  // Secure File Upload: Admin Background Audio
+  app.post('/api/uploads/audio', requireAdmin, uploadMiddleware.single('file'), (req: AuthRequest, res) => {
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'No audio file uploaded' });
+      return;
+    }
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (!AUDIO_ALLOWED_EXTS.has(ext)) {
+      res.status(400).json({ error: 'Only MP3, OGG, WAV, and M4A audio files are allowed.' });
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      res.status(400).json({ error: 'Audio file must be 12MB or smaller.' });
+      return;
+    }
+
+    const storedName = `music_${crypto.randomUUID()}${ext}`;
+    const targetPath = path.resolve(UPLOADS_DIR, storedName);
+    if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path' });
+      return;
+    }
+
+    fs.writeFileSync(targetPath, file.buffer);
+    res.json({
+      fileName: path.basename(file.originalname).slice(0, 180),
+      storedName,
+      fileUrl: `/api/uploads/${storedName}`,
+      mimeType: file.mimetype,
+      fileSize: file.size,
+    });
+  });
+
   // Confined safe file serving
   app.get('/api/uploads/:filename', (req, res) => {
     const safeName = path.basename(String(req.params.filename || ''));
@@ -546,7 +581,7 @@ async function startServer() {
 
     const ext = path.extname(safeName).toLowerCase();
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    if (IMAGE_ALLOWED_EXTS.has(ext)) {
+    if (IMAGE_ALLOWED_EXTS.has(ext) || AUDIO_ALLOWED_EXTS.has(ext)) {
       res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
     } else {
       // Force download for SVG/PDF/docs so scripts cannot execute inline

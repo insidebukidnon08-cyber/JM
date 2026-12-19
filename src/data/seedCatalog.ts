@@ -67,6 +67,26 @@ export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
   studioRatesPdfUrl: PRICELIST_PDF_URL,
   photoSizeGuide: PHOTO_SIZE_GUIDE,
   seasonalTheme: 'NORMAL',
+  musicEnabled: true,
+  musicAutoPlay: true,
+  musicVolume: 35,
+  musicChristmasSource: 'BUILTIN',
+  musicChristmasTrackId: 'christmas-jingle',
+  musicChristmasTitle: 'Jingle Bells',
+  musicChristmasUrl: '',
+  musicNewYearSource: 'BUILTIN',
+  musicNewYearTrackId: 'newyear-auld',
+  musicNewYearTitle: 'Auld Lang Syne',
+  musicNewYearUrl: '',
+  musicHolidaySource: 'BUILTIN',
+  musicHolidayTrackId: 'holiday-joy',
+  musicHolidayTitle: 'Joy to the World',
+  musicHolidayUrl: '',
+  maintenanceMode: false,
+  maintenanceTitle: "We'll Be Right Back!",
+  maintenanceMessage:
+    "JM's Layout and Printing Services is getting a little refresh to serve you even better. Thank you so much for your patience—we can't wait to print with you again!",
+  maintenanceEta: 'Back online shortly',
 };
 
 export const DEFAULT_CATEGORIES: Category[] = [

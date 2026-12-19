@@ -10,6 +10,7 @@ import {
   formatFirestoreDate,
   formatPhp,
   subscribeToCustomerOrders,
+  subscribeToPublicSettings,
 } from './lib/firestoreStore';
 import { downloadReceiptImage, type ReceiptData } from './lib/receiptDownload';
 import {
@@ -26,6 +27,8 @@ import { CheckoutModal } from './components/CheckoutModal';
 import { OrderTrackingView } from './components/OrderTrackingView';
 import { AdminPortal } from './components/AdminPortal';
 import { SeasonalEffects } from './components/SeasonalEffects';
+import { SeasonalMusicPlayer } from './components/SeasonalMusicPlayer';
+import { MaintenanceScreen } from './components/MaintenanceScreen';
 import {
   DELIVERY_OPTION_LABELS,
   type BusinessSettings,
@@ -217,6 +220,13 @@ function MainApp() {
     loadCatalog();
     loadPromoBanner();
   }, [loadCatalog, loadPromoBanner]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeToPublicSettings((liveSettings) => {
+      setSettings(liveSettings);
+    });
+    return unsubscribe;
+  }, []);
 
   const handleNavigate = (route: ActiveRoute) => {
     setActiveRoute(route);
@@ -506,6 +516,15 @@ function MainApp() {
   const messengerName = settings.messengerName || 'MATT CATALAN';
   const messengerUrl = settings.messengerUrl || 'https://m.me/';
 
+  if (settings.maintenanceMode && activeRoute !== 'admin') {
+    return (
+      <MaintenanceScreen
+        settings={settings}
+        onOpenAdmin={() => handleNavigate('admin')}
+      />
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col theme-page-bg bg-[#FFF9FC] text-[#29232A] pb-20 md:pb-0">
       {activeRoute !== 'admin' && <SeasonalEffects theme={activeTheme} mode="ambient" />}
@@ -676,6 +695,11 @@ function MainApp() {
           </div>
         </div>
       </footer>
+      )}
+
+      {/* Floating Seasonal Background Music Player */}
+      {activeRoute !== 'admin' && (
+        <SeasonalMusicPlayer settings={settings} theme={activeTheme} />
       )}
 
       {/* Animated Cart / Favorite Notification Toast */}

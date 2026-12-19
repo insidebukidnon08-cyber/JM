@@ -129,6 +129,25 @@ export async function fetchPublicSettings(): Promise<BusinessSettings> {
   }
 }
 
+export function subscribeToPublicSettings(
+  onUpdate: (settings: BusinessSettings) => void,
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'business_settings', 'public'),
+    (snap) => {
+      if (snap.exists()) {
+        onUpdate({
+          ...DEFAULT_BUSINESS_SETTINGS,
+          ...(snap.data() as Partial<BusinessSettings>),
+        });
+      }
+    },
+    (err) => {
+      console.warn('Public settings listener unavailable:', err);
+    },
+  );
+}
+
 export async function fetchCategories(includeInactive = false): Promise<Category[]> {
   try {
     const q = includeInactive
@@ -1406,6 +1425,30 @@ export async function saveBusinessSettingsAdmin(settings: BusinessSettings): Pro
         settings.seasonalTheme === 'HOLIDAY'
           ? settings.seasonalTheme
           : 'NORMAL',
+      musicEnabled: settings.musicEnabled !== false,
+      musicAutoPlay: settings.musicAutoPlay !== false,
+      musicVolume: Math.min(100, Math.max(0, Math.round(Number(settings.musicVolume ?? 35)))),
+      musicChristmasSource: settings.musicChristmasSource === 'URL' ? 'URL' : 'BUILTIN',
+      musicChristmasTrackId: (settings.musicChristmasTrackId || 'christmas-jingle').trim().slice(0, 64),
+      musicChristmasTitle: (settings.musicChristmasTitle || '').trim().slice(0, 120),
+      musicChristmasUrl: (settings.musicChristmasUrl || '').trim().slice(0, 500),
+      musicNewYearSource: settings.musicNewYearSource === 'URL' ? 'URL' : 'BUILTIN',
+      musicNewYearTrackId: (settings.musicNewYearTrackId || 'newyear-auld').trim().slice(0, 64),
+      musicNewYearTitle: (settings.musicNewYearTitle || '').trim().slice(0, 120),
+      musicNewYearUrl: (settings.musicNewYearUrl || '').trim().slice(0, 500),
+      musicHolidaySource: settings.musicHolidaySource === 'URL' ? 'URL' : 'BUILTIN',
+      musicHolidayTrackId: (settings.musicHolidayTrackId || 'holiday-joy').trim().slice(0, 64),
+      musicHolidayTitle: (settings.musicHolidayTitle || '').trim().slice(0, 120),
+      musicHolidayUrl: (settings.musicHolidayUrl || '').trim().slice(0, 500),
+      maintenanceMode: Boolean(settings.maintenanceMode),
+      maintenanceTitle: (settings.maintenanceTitle || "We'll Be Right Back!").trim().slice(0, 120),
+      maintenanceMessage: (
+        settings.maintenanceMessage ||
+        "JM's Layout and Printing Services is getting a little refresh to serve you even better. Thank you so much for your patience—we can't wait to print with you again!"
+      )
+        .trim()
+        .slice(0, 500),
+      maintenanceEta: (settings.maintenanceEta || '').trim().slice(0, 120),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {

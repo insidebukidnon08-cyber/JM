@@ -389,10 +389,171 @@ export interface BusinessSettings {
   studioRatesPdfUrl?: string;
   photoSizeGuide?: string[];
   seasonalTheme?: SeasonalTheme;
+  musicEnabled?: boolean;
+  musicAutoPlay?: boolean;
+  musicVolume?: number;
+  musicChristmasSource?: MusicSourceType;
+  musicChristmasTrackId?: string;
+  musicChristmasTitle?: string;
+  musicChristmasUrl?: string;
+  musicNewYearSource?: MusicSourceType;
+  musicNewYearTrackId?: string;
+  musicNewYearTitle?: string;
+  musicNewYearUrl?: string;
+  musicHolidaySource?: MusicSourceType;
+  musicHolidayTrackId?: string;
+  musicHolidayTitle?: string;
+  musicHolidayUrl?: string;
+  maintenanceMode?: boolean;
+  maintenanceTitle?: string;
+  maintenanceMessage?: string;
+  maintenanceEta?: string;
   updatedAt?: unknown;
 }
 
 export type SeasonalTheme = 'NORMAL' | 'CHRISTMAS' | 'NEW_YEAR' | 'HOLIDAY';
+export type MusicThemeKey = 'CHRISTMAS' | 'NEW_YEAR' | 'HOLIDAY';
+export type MusicSourceType = 'BUILTIN' | 'URL';
+
+export interface BuiltinMusicTrack {
+  id: string;
+  theme: MusicThemeKey;
+  title: string;
+  subtitle: string;
+  bpm: number;
+}
+
+export const BUILTIN_MUSIC_TRACKS: BuiltinMusicTrack[] = [
+  {
+    id: 'christmas-jingle',
+    theme: 'CHRISTMAS',
+    title: 'Jingle Bells',
+    subtitle: 'Music-box chimes & gentle sleigh bells',
+    bpm: 118,
+  },
+  {
+    id: 'christmas-silent',
+    theme: 'CHRISTMAS',
+    title: 'Silent Night',
+    subtitle: 'Soft celesta lullaby & warm harmony pad',
+    bpm: 86,
+  },
+  {
+    id: 'christmas-wish',
+    theme: 'CHRISTMAS',
+    title: 'We Wish You a Merry Christmas',
+    subtitle: 'Cheerful waltz bells & warm chords',
+    bpm: 126,
+  },
+  {
+    id: 'newyear-auld',
+    theme: 'NEW_YEAR',
+    title: 'Auld Lang Syne',
+    subtitle: 'Warm midnight chimes & glowing pad',
+    bpm: 92,
+  },
+  {
+    id: 'newyear-sparkle',
+    theme: 'NEW_YEAR',
+    title: 'Midnight Celebration Chimes',
+    subtitle: 'Sparkling ascending arpeggios & festival bells',
+    bpm: 116,
+  },
+  {
+    id: 'holiday-joy',
+    theme: 'HOLIDAY',
+    title: 'Joy to the World',
+    subtitle: 'Bright celebratory bell melody',
+    bpm: 108,
+  },
+  {
+    id: 'holiday-deck',
+    theme: 'HOLIDAY',
+    title: 'Deck the Halls',
+    subtitle: 'Upbeat festive harp & music-box tune',
+    bpm: 120,
+  },
+  {
+    id: 'holiday-warm',
+    theme: 'HOLIDAY',
+    title: 'Cozy Holiday Bells',
+    subtitle: 'Gentle ambient seasonal chimes',
+    bpm: 88,
+  },
+];
+
+export const DEFAULT_THEME_TRACK_ID: Record<MusicThemeKey, string> = {
+  CHRISTMAS: 'christmas-jingle',
+  NEW_YEAR: 'newyear-auld',
+  HOLIDAY: 'holiday-joy',
+};
+
+export interface ResolvedThemeMusic {
+  theme: MusicThemeKey;
+  source: MusicSourceType;
+  trackId: string;
+  title: string;
+  customUrl: string;
+}
+
+export function isSafeAudioUrl(raw?: string): boolean {
+  const clean = String(raw || '').trim();
+  if (!clean) return false;
+  if (clean.length > 500) return false;
+  return /^https?:\/\/.+/i.test(clean) || /^\/api\/uploads\/[a-zA-Z0-9_.-]+$/.test(clean);
+}
+
+export function resolveThemeMusicConfig(
+  settings: BusinessSettings,
+  theme: SeasonalTheme,
+): ResolvedThemeMusic | null {
+  if (theme === 'NORMAL') return null;
+
+  const sourceRaw =
+    theme === 'CHRISTMAS'
+      ? settings.musicChristmasSource
+      : theme === 'NEW_YEAR'
+        ? settings.musicNewYearSource
+        : settings.musicHolidaySource;
+
+  const trackIdRaw =
+    theme === 'CHRISTMAS'
+      ? settings.musicChristmasTrackId
+      : theme === 'NEW_YEAR'
+        ? settings.musicNewYearTrackId
+        : settings.musicHolidayTrackId;
+
+  const titleRaw =
+    theme === 'CHRISTMAS'
+      ? settings.musicChristmasTitle
+      : theme === 'NEW_YEAR'
+        ? settings.musicNewYearTitle
+        : settings.musicHolidayTitle;
+
+  const urlRaw =
+    theme === 'CHRISTMAS'
+      ? settings.musicChristmasUrl
+      : theme === 'NEW_YEAR'
+        ? settings.musicNewYearUrl
+        : settings.musicHolidayUrl;
+
+  const fallbackId = DEFAULT_THEME_TRACK_ID[theme];
+  const validTrack =
+    BUILTIN_MUSIC_TRACKS.find((t) => t.id === trackIdRaw) ||
+    BUILTIN_MUSIC_TRACKS.find((t) => t.id === fallbackId) ||
+    BUILTIN_MUSIC_TRACKS[0];
+
+  const cleanUrl = String(urlRaw || '').trim();
+  const useUrl = sourceRaw === 'URL' && isSafeAudioUrl(cleanUrl);
+
+  return {
+    theme,
+    source: useUrl ? 'URL' : 'BUILTIN',
+    trackId: validTrack.id,
+    title: (titleRaw || '').trim() || validTrack.title,
+    customUrl: useUrl ? cleanUrl : '',
+  };
+}
 
 export const SEASONAL_THEMES: Array<{
   id: SeasonalTheme;

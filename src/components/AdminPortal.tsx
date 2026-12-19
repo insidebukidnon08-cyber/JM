@@ -21,6 +21,7 @@ import {
   Package,
   Palette,
   Plus,
+  Power,
   RefreshCw,
   Search,
   Settings,
@@ -94,6 +95,8 @@ import {
 import { ProductionQueueTab } from './ProductionQueueTab';
 import { InventoryTab } from './InventoryTab';
 import { StaffManagementTab } from './StaffManagementTab';
+import { AdminMusicSettingsCard } from './AdminMusicSettingsCard';
+import { AdminMaintenanceCard } from './AdminMaintenanceCard';
 import { BUSINESS_LOGO_URL, PHOTO_SIZE_GUIDE } from '../data/seedCatalog';
 import {
   DELIVERY_OPTION_LABELS,
@@ -1338,6 +1341,41 @@ export function AdminPortal({
     }
   };
 
+  const handleSaveMusicSettings = async (nextSettings: BusinessSettings) => {
+    setSavingSettings(true);
+    setActionError('');
+    try {
+      await saveBusinessSettingsAdmin(nextSettings);
+      onSettingsUpdated(nextSettings);
+      setActionMsg('Seasonal background music settings saved live for all visitors.');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to save music settings.';
+      setActionError(message);
+      throw err;
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleSaveMaintenanceSettings = async (
+    nextSettings: BusinessSettings,
+    message?: string,
+  ) => {
+    setSavingSettings(true);
+    setActionError('');
+    try {
+      await saveBusinessSettingsAdmin(nextSettings);
+      onSettingsUpdated(nextSettings);
+      if (message) setActionMsg(message);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save maintenance mode settings.';
+      setActionError(msg);
+      throw err;
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
   if (checkingRole) {
     return (
       <div className="min-h-[70vh] flex items-center justify-center p-6">
@@ -1693,6 +1731,37 @@ export function AdminPortal({
           </div>
 
           <div className="flex items-center gap-2.5">
+            {canSeeTab('settings') && (
+              <button
+                type="button"
+                disabled={savingSettings}
+                onClick={() => {
+                  const nextOn = !settingsForm.maintenanceMode;
+                  const nextSettings: BusinessSettings = {
+                    ...settingsForm,
+                    maintenanceMode: nextOn,
+                  };
+                  setSettingsForm(nextSettings);
+                  void handleSaveMaintenanceSettings(
+                    nextSettings,
+                    nextOn
+                      ? 'Maintenance Mode turned ON — visitors see the aesthetic pink screen.'
+                      : 'Maintenance Mode turned OFF — your store is now open!',
+                  );
+                }}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold border transition-all whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
+                  settingsForm.maintenanceMode
+                    ? 'bg-[#F43F78] border-[#F43F78] text-white shadow-xs hover:bg-[#D81B60]'
+                    : 'bg-white border-[#FCE4EC] text-emerald-700 hover:border-emerald-300 hover:bg-emerald-50'
+                }`}
+                title="Click to quickly open or close the storefront for maintenance"
+              >
+                <Power className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">
+                  {settingsForm.maintenanceMode ? 'Maintenance ON' : 'Store Open'}
+                </span>
+              </button>
+            )}
             {firestoreProductsCount === 0 && (
               <button
                 type="button"
@@ -4409,6 +4478,23 @@ export function AdminPortal({
                 })}
               </div>
             </div>
+
+            {/* Seasonal Background Music Editor (Christmas, New Year & Holiday) */}
+            <AdminMusicSettingsCard
+              settingsForm={settingsForm}
+              onChangeForm={setSettingsForm}
+              onSaveMusic={handleSaveMusicSettings}
+              saving={savingSettings}
+              isOwner={Boolean(adminAccess?.isOwner)}
+            />
+
+            {/* Aesthetic Pink Storefront Maintenance Mode Editor */}
+            <AdminMaintenanceCard
+              settingsForm={settingsForm}
+              onChangeForm={setSettingsForm}
+              onSaveSettings={handleSaveMaintenanceSettings}
+              saving={savingSettings}
+            />
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
