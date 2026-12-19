@@ -380,6 +380,7 @@
         "studioRatesSubtitle": { "type": "string", "maxLength": 400 },
         "studioRatesPdfUrl": { "type": "string", "maxLength": 500 },
         "photoSizeGuide": { "type": "array" },
+        "seasonalTheme": { "type": "string", "enum": ["NORMAL", "CHRISTMAS", "NEW_YEAR", "HOLIDAY"] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["businessName", "contactNumber", "businessAddress", "pickupEnabled", "deliveryEnabled", "deliveryFee", "freeDeliveryThreshold", "gcashEnabled", "codEnabled", "updatedAt"]

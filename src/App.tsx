@@ -25,6 +25,7 @@ import { CartDrawer } from './components/CartDrawer';
 import { CheckoutModal } from './components/CheckoutModal';
 import { OrderTrackingView } from './components/OrderTrackingView';
 import { AdminPortal } from './components/AdminPortal';
+import { SeasonalEffects } from './components/SeasonalEffects';
 import {
   DELIVERY_OPTION_LABELS,
   type BusinessSettings,
@@ -36,6 +37,7 @@ import {
   type PaymentMethod,
   type Product,
   type PublicPromoBannerInfo,
+  type SeasonalTheme,
   type UploadedFileMeta,
 } from './types';
 
@@ -488,18 +490,32 @@ function MainApp() {
     handleNavigate(item.targetRoute);
   };
 
+  const activeTheme: SeasonalTheme = settings.seasonalTheme || 'NORMAL';
+
+  useEffect(() => {
+    const applied = activeRoute === 'admin' ? 'NORMAL' : activeTheme;
+    document.documentElement.dataset.theme = applied;
+    return () => {
+      if (applied !== 'NORMAL') {
+        document.documentElement.dataset.theme = 'NORMAL';
+      }
+    };
+  }, [activeTheme, activeRoute]);
+
   const totalCartItems = cart.reduce((sum, item) => sum + item.quantity, 0);
   const messengerName = settings.messengerName || 'MATT CATALAN';
   const messengerUrl = settings.messengerUrl || 'https://m.me/';
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FFF9FC] text-[#29232A] pb-20 md:pb-0">
+    <div className="min-h-screen flex flex-col theme-page-bg bg-[#FFF9FC] text-[#29232A] pb-20 md:pb-0">
+      {activeRoute !== 'admin' && <SeasonalEffects theme={activeTheme} mode="ambient" />}
       <Navbar
         activeRoute={activeRoute}
         onNavigate={handleNavigate}
         cartCount={totalCartItems}
         onOpenCart={() => setCartOpen(true)}
         settings={settings}
+        theme={activeRoute === 'admin' ? 'NORMAL' : activeTheme}
         user={user}
         notifications={clientNotifications}
         unreadCount={unreadNotifCount}
@@ -545,6 +561,7 @@ function MainApp() {
             categories={categories}
             settings={settings}
             promoBanner={promoBanner}
+            theme={activeTheme}
             cartCount={totalCartItems}
             loadingCatalog={loadingCatalog}
             favorites={favorites}

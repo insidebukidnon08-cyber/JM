@@ -17,7 +17,7 @@ import {
 import type { User } from 'firebase/auth';
 import { BUSINESS_LOGO_URL } from '../data/seedCatalog';
 import { signInWithGoogle } from '../lib/firebase';
-import type { BusinessSettings } from '../types';
+import type { BusinessSettings, SeasonalTheme } from '../types';
 
 export type ActiveRoute = 'home' | 'services' | 'about' | 'orders' | 'admin';
 
@@ -39,6 +39,7 @@ interface NavbarProps {
   cartCount: number;
   onOpenCart: () => void;
   settings: BusinessSettings;
+  theme?: SeasonalTheme;
   user: User | null;
   notifications?: ClientNotificationItem[];
   unreadCount?: number;
@@ -52,6 +53,7 @@ export function Navbar({
   cartCount,
   onOpenCart,
   settings,
+  theme = 'NORMAL',
   user,
   notifications = [],
   unreadCount = 0,
@@ -134,14 +136,59 @@ export function Navbar({
 
   return (
     <>
-      {/* Top Bar: Clean 3-Zone Pink Frosted Navigation */}
-      <header className="relative md:sticky md:top-0 z-40 bg-[#FFF9FC]/72 backdrop-blur-xl backdrop-saturate-150 border-b border-white/80 shadow-[0_6px_24px_-14px_rgba(244,63,120,0.22)]">
+      {/* Top Bar: Clean 3-Zone Frosted Navigation (Theme-Aware) */}
+      <header className="relative md:sticky md:top-0 z-40 theme-header bg-[#FFF9FC]/72 backdrop-blur-xl backdrop-saturate-150 border-b border-white/80 shadow-[0_6px_24px_-14px_rgba(244,63,120,0.22)]">
+        {/* Optional Seasonal Greeting Ribbon & Twinkling Lights */}
+        {theme === 'CHRISTMAS' && (
+          <div className="relative bg-linear-to-r from-[#14532D] via-[#991B1B] to-[#14532D] text-[#FFFBEB] text-[11px] font-medium py-1.5 px-4 text-center overflow-hidden">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0.5 flex items-center justify-around opacity-90"
+            >
+              {Array.from({ length: 14 }).map((_, idx) => (
+                <span
+                  key={idx}
+                  className="fairy-bulb w-1.5 h-1.5 rounded-full"
+                  style={{
+                    backgroundColor:
+                      idx % 3 === 0 ? '#FDE68A' : idx % 3 === 1 ? '#FCA5A5' : '#86EFAC',
+                    boxShadow:
+                      idx % 3 === 0
+                        ? '0 0 6px #FDE68A'
+                        : idx % 3 === 1
+                          ? '0 0 6px #F87171'
+                          : '0 0 6px #4ADE80',
+                    animationDelay: `${(idx % 5) * 0.35}s`,
+                  }}
+                />
+              ))}
+            </div>
+            <span className="relative z-10 tracking-wide">
+              Season&apos;s Greetings — Merry Christmas from {settings.businessName}
+            </span>
+          </div>
+        )}
+        {theme === 'NEW_YEAR' && (
+          <div className="bg-linear-to-r from-[#0F172A] via-[#312E81] to-[#0F172A] border-b border-amber-400/30 text-[#FEF3C7] text-[11px] font-medium py-1.5 px-4 text-center tracking-wide">
+            <span className="inline-flex items-center gap-2">
+              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+              <span>Happy New Year from {settings.businessName} — Wishing You a Bright Year Ahead</span>
+              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+            </span>
+          </div>
+        )}
+        {theme === 'HOLIDAY' && (
+          <div className="bg-linear-to-r from-[#EA580C] via-[#E11D48] to-[#D97706] text-white text-[11px] font-medium py-1.5 px-4 text-center tracking-wide">
+            Happy Holidays — Thank You for Celebrating with {settings.businessName}
+          </div>
+        )}
+
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-8">
           {/* Zone 1: Brand Lockup */}
           <button
             type="button"
             onClick={() => handleLinkClick('home')}
-            className="flex items-center gap-2.5 sm:gap-3 pr-3 sm:pr-3.5 pl-1 py-1 bg-white/55 hover:bg-white/80 border border-white/80 text-left whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#F43F78] rounded-full min-w-0"
+            className="theme-brand-pill flex items-center gap-2.5 sm:gap-3 pr-3 sm:pr-3.5 pl-1 py-1 bg-white/55 hover:bg-white/80 border border-white/80 text-left whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#F43F78] rounded-full min-w-0"
           >
             <img
               src={settings.logoUrl || BUSINESS_LOGO_URL}
@@ -149,7 +196,11 @@ export function Navbar({
               referrerPolicy="no-referrer"
               className="h-9 w-9 rounded-full object-cover border-2 border-[#F8A8C5] shadow-xs shrink-0"
             />
-            <span className="font-semibold text-sm sm:text-lg tracking-tight text-[#29232A] whitespace-nowrap shrink-0">
+            <span
+              className={`font-semibold text-sm sm:text-lg tracking-tight whitespace-nowrap shrink-0 ${
+                theme === 'NEW_YEAR' ? 'text-[#FEF3C7]' : 'text-[#29232A]'
+              }`}
+            >
               JM&apos;s Layout &amp; Printing
             </span>
           </button>
@@ -173,7 +224,7 @@ export function Navbar({
             })}
           </nav>
 
-          {/* Zone 3: Notifications Bell + Primary Frosted Pink Pill Cart CTA */}
+          {/* Zone 3: Notifications Bell + Primary Frosted Pill Cart CTA */}
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             <div ref={notifRef} className="relative">
               <button
@@ -183,8 +234,12 @@ export function Navbar({
                 aria-expanded={notifOpen}
                 className={`relative w-10 h-10 rounded-full flex items-center justify-center border ${
                   notifOpen
-                    ? 'bg-[#FCE4EC]/85 border-[#F43F78]/45 text-[#F43F78]'
-                    : 'bg-white/65 hover:bg-white/90 border-white/85 text-[#29232A]'
+                    ? theme === 'NEW_YEAR'
+                      ? 'bg-amber-300/25 border-amber-300/60 text-[#FEF3C7]'
+                      : 'bg-[#FCE4EC]/85 border-[#F43F78]/45 text-[#F43F78]'
+                    : theme === 'NEW_YEAR'
+                      ? 'bg-white/10 hover:bg-white/20 border-amber-200/30 text-[#FEF3C7]'
+                      : 'bg-white/65 hover:bg-white/90 border-white/85 text-[#29232A]'
                 }`}
               >
                 <Bell className="w-4.5 h-4.5" />

@@ -96,6 +96,7 @@ import {
   ORDER_STATUSES,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUSES,
+  SEASONAL_THEMES,
   type BulkDiscountTier,
   type BusinessSettings,
   type Category,
@@ -111,6 +112,7 @@ import {
   type PromoStatsSummary,
   type PromotionAdminRecord,
   type ProofHistoryEntry,
+  type SeasonalTheme,
   type StaffAccount,
 } from '../types';
 
@@ -1161,6 +1163,23 @@ export function AdminPortal({
       setActionMsg('Storefront & Studio Rates settings saved.');
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to save settings.');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleSelectTheme = async (nextTheme: SeasonalTheme) => {
+    const nextSettings: BusinessSettings = { ...settingsForm, seasonalTheme: nextTheme };
+    setSettingsForm(nextSettings);
+    setSavingSettings(true);
+    setActionError('');
+    try {
+      await saveBusinessSettingsAdmin(nextSettings);
+      onSettingsUpdated(nextSettings);
+      const meta = SEASONAL_THEMES.find((t) => t.id === nextTheme);
+      setActionMsg(`Storefront theme switched to ${meta?.label || nextTheme} live for all visitors.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update storefront theme.');
     } finally {
       setSavingSettings(false);
     }
@@ -4177,6 +4196,63 @@ export function AdminPortal({
         {activeTab === 'settings' && (
           <form onSubmit={handleSaveSettings} className="pink-card rounded-[24px] p-6 space-y-6 max-w-3xl">
             <h2 className="text-lg font-semibold text-[#29232A]">Website &amp; Store Settings</h2>
+
+            {/* Storefront Seasonal Theme Switcher (Live Instant Save) */}
+            <div className="rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Palette className="w-4 h-4 text-[#F43F78]" />
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#29232A]">Storefront Seasonal Theme</h3>
+                    <p className="text-[11px] text-[#89818A]">
+                      Click any theme below to switch the live website appearance immediately for all visitors.
+                    </p>
+                  </div>
+                </div>
+                <span className="px-3 py-1 rounded-full bg-white border border-[#FCE4EC] text-[11px] font-semibold text-[#F43F78]">
+                  Active:{' '}
+                  {SEASONAL_THEMES.find((t) => t.id === (settingsForm.seasonalTheme || 'NORMAL'))?.label ||
+                    'Normal (Original)'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                {SEASONAL_THEMES.map((t) => {
+                  const isSelected = (settingsForm.seasonalTheme || 'NORMAL') === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      disabled={savingSettings}
+                      onClick={() => void handleSelectTheme(t.id)}
+                      className={`text-left rounded-2xl p-3.5 border transition-all flex items-start gap-3 ${
+                        isSelected
+                          ? 'bg-white border-[#F43F78] shadow-[0_10px_24px_-10px_rgba(244,63,120,0.3)] ring-1 ring-[#F43F78]/30'
+                          : 'bg-white/80 border-[#FCE4EC] hover:border-[#F8A8C5]'
+                      }`}
+                    >
+                      <div
+                        aria-hidden="true"
+                        className="w-11 h-11 rounded-xl shrink-0 border border-white/80 shadow-xs"
+                        style={{ background: t.swatch }}
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-[#29232A]">{t.label}</span>
+                          {isSelected && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#F43F78]">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-[#89818A] leading-snug">{t.description}</p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>

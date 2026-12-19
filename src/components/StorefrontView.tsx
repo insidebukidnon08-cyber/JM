@@ -25,13 +25,21 @@ import {
 import { BUSINESS_LOGO_URL, PHOTO_SIZE_GUIDE, PRICELIST_PDF_URL } from '../data/seedCatalog';
 import { formatPhp } from '../lib/firestoreStore';
 import { AboutUsSection } from './AboutUsSection';
-import type { BusinessSettings, Category, Product, PublicPromoBannerInfo } from '../types';
+import { SeasonalEffects } from './SeasonalEffects';
+import type {
+  BusinessSettings,
+  Category,
+  Product,
+  PublicPromoBannerInfo,
+  SeasonalTheme,
+} from '../types';
 
 interface StorefrontViewProps {
   products: Product[];
   categories: Category[];
   settings: BusinessSettings;
   promoBanner: PublicPromoBannerInfo | null;
+  theme?: SeasonalTheme;
   cartCount?: number;
   loadingCatalog?: boolean;
   favorites: string[];
@@ -76,6 +84,7 @@ export function StorefrontView({
   categories,
   settings,
   promoBanner,
+  theme = 'NORMAL',
   cartCount = 0,
   loadingCatalog = false,
   favorites,
@@ -107,11 +116,32 @@ export function StorefrontView({
     document.getElementById('services-catalog')?.scrollIntoView({ behavior: 'smooth' });
   };
 
+  const isNewYear = theme === 'NEW_YEAR';
+  const heroSectionClass =
+    theme === 'CHRISTMAS'
+      ? 'bg-linear-to-b from-[#DCFCE7]/60 via-[#FFFDF9] to-[#F7FAF7]'
+      : theme === 'NEW_YEAR'
+        ? 'bg-linear-to-b from-[#0F172A] via-[#1E1B4B] to-[#0B1120]'
+        : theme === 'HOLIDAY'
+          ? 'bg-linear-to-b from-[#FFEDD5]/85 via-[#FFF7ED] to-[#FFFBF5]'
+          : 'bg-linear-to-b from-[#FCE4EC]/75 via-[#FFF9FC] to-[#FFF9FC]';
+  const portraitGlowClass =
+    theme === 'CHRISTMAS'
+      ? 'from-[#FCD34D]/45 via-[#FCA5A5]/25 to-transparent'
+      : theme === 'NEW_YEAR'
+        ? 'from-[#FDE68A]/35 via-[#F59E0B]/18 to-transparent'
+        : theme === 'HOLIDAY'
+          ? 'from-[#FDBA74]/50 via-[#F9A8D4]/25 to-transparent'
+          : 'from-[#F8A8C5]/40 via-[#FCE4EC]/20 to-transparent';
+
   return (
-    <div className="bg-[#FFF9FC]">
+    <div className="theme-page-bg bg-[#FFF9FC]">
       {/* 1. Hero & Airbnb-Inspired Pill Search + Category Tiles */}
-      <section className="relative overflow-hidden bg-linear-to-b from-[#FCE4EC]/75 via-[#FFF9FC] to-[#FFF9FC] pt-8 pb-10 sm:pt-12 sm:pb-14">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+      <section className={`relative overflow-hidden ${heroSectionClass} pt-8 pb-10 sm:pt-12 sm:pb-14`}>
+        {/* Live Canvas Fireworks behind Hero on New Year Theme */}
+        {isNewYear && <SeasonalEffects theme="NEW_YEAR" mode="hero" />}
+
+        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
           {/* Hero Showcase: Flanking Bold Glowing Cursive Callouts + Centered Owner Portrait */}
           <div className="flex flex-col items-center space-y-6 sm:space-y-7">
             <div className="w-full grid grid-cols-2 sm:grid-cols-[1fr_auto_1fr] items-center gap-x-4 gap-y-2 sm:gap-x-8 lg:gap-x-12">
@@ -128,7 +158,7 @@ export function StorefrontView({
               <div className="order-1 sm:order-2 col-span-2 sm:col-span-1 relative flex justify-center items-end pt-1">
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-2 w-56 h-56 sm:w-64 sm:h-64 lg:w-72 lg:h-72 rounded-full bg-radial from-[#F8A8C5]/40 via-[#FCE4EC]/20 to-transparent blur-2xl"
+                  className={`pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-2 w-56 h-56 sm:w-64 sm:h-64 lg:w-72 lg:h-72 rounded-full bg-radial ${portraitGlowClass} blur-2xl`}
                 />
                 <div className="relative z-10 [mask-image:linear-gradient(to_bottom,black_88%,transparent_100%)]">
                   <img
@@ -152,28 +182,54 @@ export function StorefrontView({
 
             {/* Centered Owner Badge, Headline, Search Pill & CTA */}
             <div className="max-w-3xl mx-auto text-center space-y-5 flex flex-col items-center">
-              <div className="inline-flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 px-3.5 py-2 sm:px-4 sm:py-2 rounded-full bg-white/85 backdrop-blur-md shadow-[0_8px_24px_-8px_rgba(244,63,120,0.18)] border border-[#FCE4EC] max-w-full">
+              <div
+                className={`inline-flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 px-3.5 py-2 sm:px-4 sm:py-2 rounded-full backdrop-blur-md border max-w-full ${
+                  isNewYear
+                    ? 'bg-white/12 border-amber-300/40 shadow-[0_8px_24px_-8px_rgba(245,158,11,0.35)]'
+                    : 'bg-white/85 border-[#FCE4EC] shadow-[0_8px_24px_-8px_rgba(244,63,120,0.18)]'
+                }`}
+              >
                 <img
                   src={settings.logoUrl || BUSINESS_LOGO_URL}
                   alt={settings.businessName}
                   referrerPolicy="no-referrer"
-                  className="w-7 h-7 rounded-full object-cover border border-[#F8A8C5] shadow-xs shrink-0"
+                  className={`w-7 h-7 rounded-full object-cover border shadow-xs shrink-0 ${
+                    isNewYear ? 'border-amber-300' : 'border-[#F8A8C5]'
+                  }`}
                 />
-                <span className="text-[11px] sm:text-xs font-semibold tracking-wide text-[#29232A] text-center leading-snug">
+                <span
+                  className={`text-[11px] sm:text-xs font-semibold tracking-wide text-center leading-snug ${
+                    isNewYear ? 'text-[#FEF3C7]' : 'text-[#29232A]'
+                  }`}
+                >
                   JM&apos;S LAYOUT AND PRINTING SERVICES{' '}
-                  <span className="text-[#F43F78] font-bold px-0.5">|</span>{' '}
-                  <span className="text-[#F43F78]">OWNER</span>{' '}
-                  <span className="text-[#F43F78] font-bold px-0.5">|</span>{' '}
+                  <span className={isNewYear ? 'text-amber-300 font-bold px-0.5' : 'text-[#F43F78] font-bold px-0.5'}>
+                    |
+                  </span>{' '}
+                  <span className={isNewYear ? 'text-amber-300' : 'text-[#F43F78]'}>OWNER</span>{' '}
+                  <span className={isNewYear ? 'text-amber-300 font-bold px-0.5' : 'text-[#F43F78] font-bold px-0.5'}>
+                    |
+                  </span>{' '}
                   JAY MATT E. CATALAN{' '}
-                  <span className="text-[#F43F78] font-bold px-0.5">|</span>
+                  <span className={isNewYear ? 'text-amber-300 font-bold px-0.5' : 'text-[#F43F78] font-bold px-0.5'}>
+                    |
+                  </span>
                 </span>
               </div>
 
-              <h1 className="font-semibold text-[#29232A] tracking-tight leading-[1.08] text-3xl sm:text-5xl text-balance">
+              <h1
+                className={`font-semibold tracking-tight leading-[1.08] text-3xl sm:text-5xl text-balance ${
+                  isNewYear ? 'text-white drop-shadow-[0_4px_20px_rgba(0,0,0,0.45)]' : 'text-[#29232A]'
+                }`}
+              >
                 Custom Print &amp; Design Studio, Made Effortless.
               </h1>
 
-              <p className="text-sm sm:text-base text-[#89818A] leading-relaxed max-w-xl">
+              <p
+                className={`text-sm sm:text-base leading-relaxed max-w-xl ${
+                  isNewYear ? 'text-slate-200' : 'text-[#89818A]'
+                }`}
+              >
                 {settings.tagline ||
                   'Order custom tarpaulins, calling cards, invitations, stickers, t-shirts, and crisp documents online. Upload your layout and pay seamlessly via GCash.'}
               </p>

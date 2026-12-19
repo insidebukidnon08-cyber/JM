@@ -1400,6 +1400,12 @@ export async function saveBusinessSettingsAdmin(settings: BusinessSettings): Pro
             .map((entry) => String(entry || '').trim().slice(0, 120))
             .filter(Boolean)
         : [],
+      seasonalTheme:
+        settings.seasonalTheme === 'CHRISTMAS' ||
+        settings.seasonalTheme === 'NEW_YEAR' ||
+        settings.seasonalTheme === 'HOLIDAY'
+          ? settings.seasonalTheme
+          : 'NORMAL',
       updatedAt: serverTimestamp(),
     });
   } catch (err) {

@@ -356,6 +356,7 @@ service cloud.firestore {
           'gcashEnabled', 'gcashNumber', 'gcashAccountName', 'maribankEnabled', 'maribankNumber', 'maribankAccountName',
           'messengerName', 'messengerUrl', 'codEnabled',
           'studioRatesEyebrow', 'studioRatesTitle', 'studioRatesSubtitle', 'studioRatesPdfUrl', 'photoSizeGuide',
+          'seasonalTheme',
           'updatedAt'
         ])
         && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
@@ -399,6 +400,7 @@ service cloud.firestore {
         && (!('studioRatesSubtitle' in data) || (data.studioRatesSubtitle is string && data.studioRatesSubtitle.size() <= 400))
         && (!('studioRatesPdfUrl' in data) || (data.studioRatesPdfUrl is string && data.studioRatesPdfUrl.size() <= 500))
         && (!('photoSizeGuide' in data) || isValidStringList(data.photoSizeGuide, 30))
+        && (!('seasonalTheme' in data) || data.seasonalTheme in ['NORMAL', 'CHRISTMAS', 'NEW_YEAR', 'HOLIDAY'])
         && data.updatedAt is timestamp;
     }
 

@@ -388,8 +388,57 @@ export interface BusinessSettings {
   studioRatesSubtitle?: string;
   studioRatesPdfUrl?: string;
   photoSizeGuide?: string[];
+  seasonalTheme?: SeasonalTheme;
   updatedAt?: unknown;
 }
+
+export type SeasonalTheme = 'NORMAL' | 'CHRISTMAS' | 'NEW_YEAR' | 'HOLIDAY';
+
+export const SEASONAL_THEMES: Array<{
+  id: SeasonalTheme;
+  label: string;
+  shortLabel: string;
+  description: string;
+  swatch: string;
+  accentHex: string;
+  badgeText?: string;
+}> = [
+  {
+    id: 'NORMAL',
+    label: 'Normal (Original)',
+    shortLabel: 'Normal',
+    description: 'Clean signature pink-and-white frosted glass studio look.',
+    swatch: 'linear-gradient(135deg, #FFF9FC 0%, #FCE4EC 55%, #F43F78 100%)',
+    accentHex: '#F43F78',
+  },
+  {
+    id: 'CHRISTMAS',
+    label: 'Christmas',
+    shortLabel: 'Christmas',
+    description: 'Festive pine, berry crimson, champagne gold lights & gentle falling snow.',
+    swatch: 'linear-gradient(135deg, #14532D 0%, #B91C1C 60%, #F59E0B 100%)',
+    accentHex: '#B91C1C',
+    badgeText: 'Merry Christmas',
+  },
+  {
+    id: 'NEW_YEAR',
+    label: 'New Year',
+    shortLabel: 'New Year',
+    description: 'Midnight sky celebration with live animated golden fireworks & champagne accents.',
+    swatch: 'linear-gradient(135deg, #0F172A 0%, #312E81 55%, #F59E0B 100%)',
+    accentHex: '#D97706',
+    badgeText: 'Happy New Year',
+  },
+  {
+    id: 'HOLIDAY',
+    label: 'Holiday',
+    shortLabel: 'Holiday',
+    description: 'Warm golden sunset palette with glowing starlight bokeh & floating confetti.',
+    swatch: 'linear-gradient(135deg, #FFFBEB 0%, #FDBA74 45%, #E11D48 100%)',
+    accentHex: '#EA580C',
+    badgeText: 'Happy Holidays',
+  },
+];
 
 export interface PublicPromoBannerInfo {
   available: boolean;

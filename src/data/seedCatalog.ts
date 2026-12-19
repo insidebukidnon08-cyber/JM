@@ -66,6 +66,7 @@ export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
     'Files must be ready to print. Additional charges apply for file editing and formatting.',
   studioRatesPdfUrl: PRICELIST_PDF_URL,
   photoSizeGuide: PHOTO_SIZE_GUIDE,
+  seasonalTheme: 'NORMAL',
 };
 
 export const DEFAULT_CATEGORIES: Category[] = [
