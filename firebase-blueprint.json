@@ -410,6 +410,11 @@
         "maintenanceTitle": { "type": "string", "maxLength": 120 },
         "maintenanceMessage": { "type": "string", "maxLength": 500 },
         "maintenanceEta": { "type": "string", "maxLength": 120 },
+        "ownerHatMode": { "type": "string", "enum": ["AUTO", "BANDANA", "SANTA_HAT", "NEW_YEAR_CROWN", "PINK_BOW", "NATURAL"] },
+        "ownerHatNormal": { "type": "string", "enum": ["BANDANA", "SANTA_HAT", "NEW_YEAR_CROWN", "PINK_BOW", "NATURAL"] },
+        "ownerHatChristmas": { "type": "string", "enum": ["BANDANA", "SANTA_HAT", "NEW_YEAR_CROWN", "PINK_BOW", "NATURAL"] },
+        "ownerHatNewYear": { "type": "string", "enum": ["BANDANA", "SANTA_HAT", "NEW_YEAR_CROWN", "PINK_BOW", "NATURAL"] },
+        "ownerHatHoliday": { "type": "string", "enum": ["BANDANA", "SANTA_HAT", "NEW_YEAR_CROWN", "PINK_BOW", "NATURAL"] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["updatedAt"]

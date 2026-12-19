@@ -87,6 +87,11 @@ export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
   maintenanceMessage:
     "JM's Layout and Printing Services is getting a little refresh to serve you even better. Thank you so much for your patience—we can't wait to print with you again!",
   maintenanceEta: 'Back online shortly',
+  ownerHatMode: 'AUTO',
+  ownerHatNormal: 'BANDANA',
+  ownerHatChristmas: 'SANTA_HAT',
+  ownerHatNewYear: 'NEW_YEAR_CROWN',
+  ownerHatHoliday: 'PINK_BOW',
 };
 
 export const DEFAULT_CATEGORIES: Category[] = [

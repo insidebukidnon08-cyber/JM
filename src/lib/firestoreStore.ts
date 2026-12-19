@@ -1492,6 +1492,42 @@ export async function saveExperienceSettingsAdmin(settings: BusinessSettings): P
         .trim()
         .slice(0, 500),
       maintenanceEta: (settings.maintenanceEta || '').trim().slice(0, 120),
+      ownerHatMode:
+        settings.ownerHatMode === 'BANDANA' ||
+        settings.ownerHatMode === 'SANTA_HAT' ||
+        settings.ownerHatMode === 'NEW_YEAR_CROWN' ||
+        settings.ownerHatMode === 'PINK_BOW' ||
+        settings.ownerHatMode === 'NATURAL'
+          ? settings.ownerHatMode
+          : 'AUTO',
+      ownerHatNormal:
+        settings.ownerHatNormal === 'SANTA_HAT' ||
+        settings.ownerHatNormal === 'NEW_YEAR_CROWN' ||
+        settings.ownerHatNormal === 'PINK_BOW' ||
+        settings.ownerHatNormal === 'NATURAL'
+          ? settings.ownerHatNormal
+          : 'BANDANA',
+      ownerHatChristmas:
+        settings.ownerHatChristmas === 'BANDANA' ||
+        settings.ownerHatChristmas === 'NEW_YEAR_CROWN' ||
+        settings.ownerHatChristmas === 'PINK_BOW' ||
+        settings.ownerHatChristmas === 'NATURAL'
+          ? settings.ownerHatChristmas
+          : 'SANTA_HAT',
+      ownerHatNewYear:
+        settings.ownerHatNewYear === 'BANDANA' ||
+        settings.ownerHatNewYear === 'SANTA_HAT' ||
+        settings.ownerHatNewYear === 'PINK_BOW' ||
+        settings.ownerHatNewYear === 'NATURAL'
+          ? settings.ownerHatNewYear
+          : 'NEW_YEAR_CROWN',
+      ownerHatHoliday:
+        settings.ownerHatHoliday === 'BANDANA' ||
+        settings.ownerHatHoliday === 'SANTA_HAT' ||
+        settings.ownerHatHoliday === 'NEW_YEAR_CROWN' ||
+        settings.ownerHatHoliday === 'NATURAL'
+          ? settings.ownerHatHoliday
+          : 'PINK_BOW',
       updatedAt: serverTimestamp(),
     });
   } catch (err) {

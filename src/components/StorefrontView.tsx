@@ -25,6 +25,7 @@ import {
 import { BUSINESS_LOGO_URL, PHOTO_SIZE_GUIDE, PRICELIST_PDF_URL } from '../data/seedCatalog';
 import { formatPhp } from '../lib/firestoreStore';
 import { AboutUsSection } from './AboutUsSection';
+import { OwnerPortrait } from './OwnerPortrait';
 import { SeasonalEffects } from './SeasonalEffects';
 import type {
   BusinessSettings,
@@ -154,17 +155,17 @@ export function StorefrontView({
                 </p>
               </div>
 
-              {/* Center: Owner Cutout Portrait with Santa Hat (mask wrapper prevents bounding-box halo) */}
+              {/* Center: Owner Cutout Portrait with Theme/Admin Hat & Accessory */}
               <div className="order-1 sm:order-2 col-span-2 sm:col-span-1 relative flex justify-center items-end pt-1">
                 <div
                   aria-hidden="true"
                   className={`pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-2 w-56 h-56 sm:w-64 sm:h-64 lg:w-72 lg:h-72 rounded-full bg-radial ${portraitGlowClass} blur-2xl`}
                 />
                 <div className="relative z-10 [mask-image:linear-gradient(to_bottom,black_88%,transparent_100%)]">
-                  <img
-                    src="/assets/owner_santa_straight.png"
+                  <OwnerPortrait
+                    settings={settings}
+                    theme={theme}
                     alt="Jay Matt E. Catalan - Owner of JM's Layout and Printing Services"
-                    referrerPolicy="no-referrer"
                     className="h-[260px] sm:h-[310px] lg:h-[350px] xl:h-[380px] w-auto max-w-full object-contain object-bottom select-none"
                   />
                 </div>

@@ -98,6 +98,7 @@ import { InventoryTab } from './InventoryTab';
 import { StaffManagementTab } from './StaffManagementTab';
 import { AdminMusicSettingsCard } from './AdminMusicSettingsCard';
 import { AdminMaintenanceCard } from './AdminMaintenanceCard';
+import { AdminOwnerAccessoryCard } from './AdminOwnerAccessoryCard';
 import { BUSINESS_LOGO_URL, PHOTO_SIZE_GUIDE } from '../data/seedCatalog';
 import {
   DELIVERY_OPTION_LABELS,
@@ -4482,6 +4483,14 @@ export function AdminPortal({
                 })}
               </div>
             </div>
+
+            {/* Owner Portrait Hat & Hair Accessories Switcher */}
+            <AdminOwnerAccessoryCard
+              settingsForm={settingsForm}
+              onChangeForm={setSettingsForm}
+              onSaveSettings={handleSaveMaintenanceSettings}
+              saving={savingSettings}
+            />
 
             {/* Seasonal Background Music Editor (Christmas, New Year & Holiday) */}
             <AdminMusicSettingsCard

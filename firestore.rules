@@ -358,6 +358,7 @@ service cloud.firestore {
           'musicNewYearSource', 'musicNewYearTrackId', 'musicNewYearTitle', 'musicNewYearUrl',
           'musicHolidaySource', 'musicHolidayTrackId', 'musicHolidayTitle', 'musicHolidayUrl',
           'maintenanceMode', 'maintenanceTitle', 'maintenanceMessage', 'maintenanceEta',
+          'ownerHatMode', 'ownerHatNormal', 'ownerHatChristmas', 'ownerHatNewYear', 'ownerHatHoliday',
           'updatedAt'
         ])
         && (!('seasonalTheme' in data) || data.seasonalTheme in ['NORMAL', 'CHRISTMAS', 'NEW_YEAR', 'HOLIDAY'])
@@ -380,6 +381,11 @@ service cloud.firestore {
         && (!('maintenanceTitle' in data) || (data.maintenanceTitle is string && data.maintenanceTitle.size() <= 120))
         && (!('maintenanceMessage' in data) || (data.maintenanceMessage is string && data.maintenanceMessage.size() <= 500))
         && (!('maintenanceEta' in data) || (data.maintenanceEta is string && data.maintenanceEta.size() <= 120))
+        && (!('ownerHatMode' in data) || data.ownerHatMode in ['AUTO', 'BANDANA', 'SANTA_HAT', 'NEW_YEAR_CROWN', 'PINK_BOW', 'NATURAL'])
+        && (!('ownerHatNormal' in data) || data.ownerHatNormal in ['BANDANA', 'SANTA_HAT', 'NEW_YEAR_CROWN', 'PINK_BOW', 'NATURAL'])
+        && (!('ownerHatChristmas' in data) || data.ownerHatChristmas in ['BANDANA', 'SANTA_HAT', 'NEW_YEAR_CROWN', 'PINK_BOW', 'NATURAL'])
+        && (!('ownerHatNewYear' in data) || data.ownerHatNewYear in ['BANDANA', 'SANTA_HAT', 'NEW_YEAR_CROWN', 'PINK_BOW', 'NATURAL'])
+        && (!('ownerHatHoliday' in data) || data.ownerHatHoliday in ['BANDANA', 'SANTA_HAT', 'NEW_YEAR_CROWN', 'PINK_BOW', 'NATURAL'])
         && data.updatedAt is timestamp;
     }
 

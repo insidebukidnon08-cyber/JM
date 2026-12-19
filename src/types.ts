@@ -408,10 +408,114 @@ export interface BusinessSettings {
   maintenanceTitle?: string;
   maintenanceMessage?: string;
   maintenanceEta?: string;
+  ownerHatMode?: OwnerAccessoryMode;
+  ownerHatNormal?: OwnerAccessoryId;
+  ownerHatChristmas?: OwnerAccessoryId;
+  ownerHatNewYear?: OwnerAccessoryId;
+  ownerHatHoliday?: OwnerAccessoryId;
   updatedAt?: unknown;
 }
 
 export type SeasonalTheme = 'NORMAL' | 'CHRISTMAS' | 'NEW_YEAR' | 'HOLIDAY';
+export type OwnerAccessoryId = 'BANDANA' | 'SANTA_HAT' | 'NEW_YEAR_CROWN' | 'PINK_BOW' | 'NATURAL';
+export type OwnerAccessoryMode = 'AUTO' | OwnerAccessoryId;
+
+export interface OwnerAccessoryOption {
+  id: OwnerAccessoryId;
+  label: string;
+  shortLabel: string;
+  kind: 'Hat' | 'Hair Accessory' | 'Natural';
+  description: string;
+  imageUrl: string;
+  needsWhiteCutout: boolean;
+}
+
+export const OWNER_ACCESSORIES: OwnerAccessoryOption[] = [
+  {
+    id: 'BANDANA',
+    label: 'Classic Paisley Bandana',
+    shortLabel: 'Bandana',
+    kind: 'Hat',
+    description: 'Default Normal theme look — classic paisley bandana headband.',
+    imageUrl: '/src/assets/images/owner_bandana_straight_1797677694354.jpg',
+    needsWhiteCutout: true,
+  },
+  {
+    id: 'SANTA_HAT',
+    label: 'Christmas Santa Hat',
+    shortLabel: 'Santa Hat',
+    kind: 'Hat',
+    description: 'Festive plush red-and-white Santa hat for Christmas.',
+    imageUrl: '/assets/owner_santa_straight.png',
+    needsWhiteCutout: false,
+  },
+  {
+    id: 'NEW_YEAR_CROWN',
+    label: 'New Year Gold Star Tiara',
+    shortLabel: 'Gold Tiara',
+    kind: 'Hair Accessory',
+    description: 'Champagne-gold star headband tiara for New Year celebrations.',
+    imageUrl: '/src/assets/images/owner_newyear_crown_1797677694086.jpg',
+    needsWhiteCutout: true,
+  },
+  {
+    id: 'PINK_BOW',
+    label: 'Blush Pink Bow & Pearl Clips',
+    shortLabel: 'Pink Bow',
+    kind: 'Hair Accessory',
+    description: 'Aesthetic blush-pink satin bow with dainty pearl side clips.',
+    imageUrl: '/src/assets/images/owner_pink_bow_1797677694462.jpg',
+    needsWhiteCutout: true,
+  },
+  {
+    id: 'NATURAL',
+    label: 'No Hat (Natural Hair)',
+    shortLabel: 'No Hat',
+    kind: 'Natural',
+    description: 'Clean natural center-parted straight hair without headwear.',
+    imageUrl: '/src/assets/images/owner_natural_straight_1797677694299.jpg',
+    needsWhiteCutout: true,
+  },
+];
+
+const VALID_OWNER_ACCESSORY_IDS = new Set<string>(OWNER_ACCESSORIES.map((a) => a.id));
+
+export function resolveOwnerAccessory(
+  settings: BusinessSettings,
+  theme?: SeasonalTheme,
+): OwnerAccessoryOption {
+  const mode = settings.ownerHatMode;
+  let chosenId: OwnerAccessoryId;
+
+  if (mode && mode !== 'AUTO' && VALID_OWNER_ACCESSORY_IDS.has(mode)) {
+    chosenId = mode;
+  } else {
+    const activeTheme = theme || settings.seasonalTheme || 'NORMAL';
+    if (activeTheme === 'CHRISTMAS') {
+      chosenId =
+        settings.ownerHatChristmas && VALID_OWNER_ACCESSORY_IDS.has(settings.ownerHatChristmas)
+          ? settings.ownerHatChristmas
+          : 'SANTA_HAT';
+    } else if (activeTheme === 'NEW_YEAR') {
+      chosenId =
+        settings.ownerHatNewYear && VALID_OWNER_ACCESSORY_IDS.has(settings.ownerHatNewYear)
+          ? settings.ownerHatNewYear
+          : 'NEW_YEAR_CROWN';
+    } else if (activeTheme === 'HOLIDAY') {
+      chosenId =
+        settings.ownerHatHoliday && VALID_OWNER_ACCESSORY_IDS.has(settings.ownerHatHoliday)
+          ? settings.ownerHatHoliday
+          : 'PINK_BOW';
+    } else {
+      chosenId =
+        settings.ownerHatNormal && VALID_OWNER_ACCESSORY_IDS.has(settings.ownerHatNormal)
+          ? settings.ownerHatNormal
+          : 'BANDANA';
+    }
+  }
+
+  return OWNER_ACCESSORIES.find((a) => a.id === chosenId) || OWNER_ACCESSORIES[0];
+}
 export type MusicThemeKey = 'CHRISTMAS' | 'NEW_YEAR' | 'HOLIDAY';
 export type MusicSourceType = 'BUILTIN' | 'URL';
 

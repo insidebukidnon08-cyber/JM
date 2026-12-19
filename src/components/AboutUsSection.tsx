@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Lock, ShieldCheck } from 'lucide-react';
+import { OwnerPortrait } from './OwnerPortrait';
 import type { BusinessSettings } from '../types';
 
 interface AboutUsSectionProps {
@@ -213,10 +214,9 @@ export function AboutUsSection({ settings }: AboutUsSectionProps) {
                   className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-0 w-60 h-60 rounded-full bg-radial from-[#F8A8C5]/45 via-[#FCE4EC]/20 to-transparent blur-2xl"
                 />
                 <div className="relative z-10 [mask-image:linear-gradient(to_bottom,black_90%,transparent_100%)]">
-                  <img
-                    src="/assets/owner_santa_straight.png"
+                  <OwnerPortrait
+                    settings={settings}
                     alt="Jay Matt E. Catalan, Founder and Owner of JM's Layout and Printing Services"
-                    referrerPolicy="no-referrer"
                     className="h-[310px] sm:h-[360px] w-auto max-w-full object-contain object-bottom"
                   />
                 </div>
