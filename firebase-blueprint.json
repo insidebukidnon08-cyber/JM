@@ -383,6 +383,74 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["businessName", "contactNumber", "businessAddress", "pickupEnabled", "deliveryEnabled", "deliveryFee", "freeDeliveryThreshold", "gcashEnabled", "codEnabled", "updatedAt"]
+    },
+    "Promotion": {
+      "title": "Promotion",
+      "description": "Admin-managed promo code keyed by uppercase promo code so customers can validate exact code without listing all codes",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[A-Z0-9_-]+$" },
+        "description": { "type": "string", "maxLength": 400 },
+        "discountAmount": { "type": "number" },
+        "minOrderAmount": { "type": "number" },
+        "maxDiscountAmount": { "type": "number" },
+        "freeOrderUnder20": { "type": "boolean" },
+        "oneTimePerCustomer": { "type": "boolean" },
+        "requiresFbFollow": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "code", "discountAmount", "minOrderAmount", "maxDiscountAmount", "freeOrderUnder20", "oneTimePerCustomer", "requiresFbFollow", "active", "expiresAt", "createdAt", "updatedAt"]
+    },
+    "PublicPromoBanner": {
+      "title": "PublicPromoBanner",
+      "description": "Public storefront announcement banner for active promotion without exposing the secret promo code",
+      "type": "object",
+      "properties": {
+        "available": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "expired": { "type": "boolean" },
+        "id": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 400 },
+        "discountAmount": { "type": "number" },
+        "minOrderAmount": { "type": "number" },
+        "maxDiscountAmount": { "type": "number" },
+        "freeOrderUnder20": { "type": "boolean" },
+        "requiresFbFollow": { "type": "boolean" },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "message": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["available", "active", "expired", "message", "updatedAt"]
+    },
+    "PromoRedemption": {
+      "title": "PromoRedemption",
+      "description": "Customer promo code redemption record and Facebook follow verification status",
+      "type": "object",
+      "properties": {
+        "promoId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "promoCode": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "promoName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "orderCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "subtotal": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "finalTotal": { "type": "number" },
+        "fbFollowConfirmed": { "type": "boolean" },
+        "fbVerificationStatus": { "type": "string", "enum": ["PENDING", "VERIFIED", "REJECTED"] },
+        "redeemedAt": { "type": "string", "format": "date-time" },
+        "verifiedBy": { "type": "string", "maxLength": 160 },
+        "verifiedAt": { "type": "string", "format": "date-time" },
+        "adminNote": { "type": "string", "maxLength": 300 }
+      },
+      "required": ["promoId", "promoCode", "promoName", "userId", "customerName", "customerEmail", "orderCode", "subtotal", "discountAmount", "deliveryFee", "finalTotal", "fbFollowConfirmed", "fbVerificationStatus", "redeemedAt"]
     }
   },
   "firestore": {
@@ -437,6 +505,18 @@
     "/business_settings/{settingId}": {
       "schema": { "$ref": "#/entities/BusinessSettings" },
       "description": "Storefront, pickup location, delivery fee, and payment account configuration"
+    },
+    "/promotions/{promoCode}": {
+      "schema": { "$ref": "#/entities/Promotion" },
+      "description": "Promo codes keyed by uppercase code; get allowed to signed-in users for exact validation, list/write restricted to admins"
+    },
+    "/public_promo_banner/{bannerId}": {
+      "schema": { "$ref": "#/entities/PublicPromoBanner" },
+      "description": "Public active promo banner projection without secret promo codes"
+    },
+    "/promo_redemptions/{redemptionId}": {
+      "schema": { "$ref": "#/entities/PromoRedemption" },
+      "description": "Promo redemption history isolated to owner or admin"
     }
   }
 }

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, Download, MessageCircle, Printer, ShoppingBag } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { auth, testConnection } from './lib/firebase';
+import { auth, parseJsonResponse, testConnection } from './lib/firebase';
 import {
   fetchCategories,
   fetchProducts,
+  fetchPublicPromoBannerFirestore,
   fetchPublicSettings,
   formatFirestoreDate,
   formatPhp,
@@ -175,9 +176,18 @@ function MainApp() {
 
   const loadPromoBanner = useCallback(async () => {
     try {
+      const fromFirestore = await fetchPublicPromoBannerFirestore();
+      if (fromFirestore) {
+        setPromoBanner(fromFirestore);
+        return;
+      }
       const resp = await fetch('/api/promos/active');
-      if (resp.ok) {
-        const json = (await resp.json()) as PublicPromoBannerInfo;
+      const contentType = resp.headers.get('content-type') || '';
+      if (resp.ok && contentType.includes('application/json')) {
+        const json = await parseJsonResponse<PublicPromoBannerInfo>(
+          resp,
+          'Unable to load promo banner.',
+        );
         setPromoBanner(json);
       }
     } catch {

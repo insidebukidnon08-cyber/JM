@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { BUSINESS_LOGO_URL } from '../data/seedCatalog';
-import { authFetch, signInWithGoogle } from '../lib/firebase';
+import { authFetch, parseJsonResponse, signInWithGoogle } from '../lib/firebase';
 import { formatPhp } from '../lib/firestoreStore';
 import { getColorSwatchHex, getProductSpecOptions } from '../lib/pricing';
 import type { PriceOption, Product, UploadedFileMeta } from '../types';
@@ -142,8 +142,11 @@ export function ServiceOrderModal({
           method: 'POST',
           body: formData,
         });
-        const json = await resp.json();
-        if (!resp.ok) {
+        const json = await parseJsonResponse<UploadedFileMeta & { error?: string }>(
+          resp,
+          `Failed to upload ${file.name} because the upload server is unavailable.`,
+        );
+        if (!resp.ok || !json) {
           throw new Error(json?.error || `Failed to upload ${file.name}`);
         }
         newlyUploaded.push({

@@ -24,12 +24,15 @@ import {
   Zap,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { authFetch, signInWithGoogle } from '../lib/firebase';
+import { authFetch, parseJsonResponse, signInWithGoogle } from '../lib/firebase';
 import {
   createPrintOrder,
   fetchCustomerProfile,
   formatPhp,
+  redeemPromoCodeFirestore,
+  rollbackPromoRedemptionFirestore,
   syncCustomerProfile,
+  validatePromoCodeFirestore,
 } from '../lib/firestoreStore';
 import { calculateBulkDiscount } from '../lib/pricing';
 import {
@@ -286,17 +289,14 @@ export function CheckoutModal({
     setValidatingPromo(true);
     setPromoError('');
     try {
-      const resp = await authFetch('/api/promos/validate', {
-        method: 'POST',
-        body: JSON.stringify({
-          code: nextPromoCode,
-          subtotal,
-          deliveryFee: nextFee,
-          fbFollowConfirmed: nextFbConfirmed,
-        }),
+      const json: PromoValidationResult = await validatePromoCodeFirestore({
+        code: nextPromoCode,
+        userId: user.uid,
+        subtotal,
+        deliveryFee: nextFee,
+        fbFollowConfirmed: nextFbConfirmed,
       });
-      const json = (await resp.json()) as PromoValidationResult;
-      if (!resp.ok || !json.valid) {
+      if (!json.valid) {
         setAppliedPromo(null);
         setPromoError(json?.error || 'Promo code is not valid.');
       } else {
@@ -412,9 +412,12 @@ export function CheckoutModal({
           method: 'POST',
           body: formData,
         });
-        const json = await resp.json();
-        if (!resp.ok) throw new Error(json?.error || `Failed to upload ${file.name}`);
-        uploaded.push(json as UploadedFileMeta);
+        const json = await parseJsonResponse<UploadedFileMeta & { error?: string }>(
+          resp,
+          `Failed to upload ${file.name} because the upload server is unavailable.`,
+        );
+        if (!resp.ok || !json) throw new Error(json?.error || `Failed to upload ${file.name}`);
+        uploaded.push(json);
       }
       setGeneralFiles((prev) => [...prev, ...uploaded].slice(0, 10));
     } catch (err) {
@@ -458,7 +461,10 @@ export function CheckoutModal({
         method: 'POST',
         body: formData,
       });
-      const json = await resp.json();
+      const json = await parseJsonResponse<UploadedFileMeta & { error?: string }>(
+        resp,
+        'Receipt upload failed because the upload server is unavailable.',
+      );
       if (!resp.ok) throw new Error(json?.error || 'Receipt upload failed');
       setReceiptFile(json);
     } catch (err) {
@@ -557,28 +563,23 @@ export function CheckoutModal({
       let appliedCode = '';
 
       if (appliedPromo?.valid && appliedPromo.promoCode) {
-        const redeemResp = await authFetch('/api/promos/redeem', {
-          method: 'POST',
-          body: JSON.stringify({
-            code: appliedPromo.promoCode,
-            subtotal,
-            deliveryFee,
-            fbFollowConfirmed,
-            customerName: fullName.trim(),
-            orderCode: generatedOrderCode,
-          }),
+        const redeemResult = await redeemPromoCodeFirestore({
+          code: appliedPromo.promoCode,
+          userId: user.uid,
+          customerName: fullName.trim(),
+          customerEmail: email.trim(),
+          orderCode: generatedOrderCode,
+          subtotal,
+          deliveryFee,
+          fbFollowConfirmed,
         });
-        const redeemJson = await redeemResp.json();
-        if (!redeemResp.ok) {
-          throw new Error(redeemJson?.error || 'Unable to redeem Christmas promo code.');
-        }
-        promoRedemptionId = String(redeemJson.redemptionId || '');
-        serverDiscount = Number(redeemJson.discountAmount || 0);
+        promoRedemptionId = redeemResult.redemptionId;
+        serverDiscount = Number(redeemResult.discountAmount || 0);
         serverFinalTotal = Math.max(
           0,
           subtotal + designFee + rushFee - bulkDiscountAmount - serverDiscount + deliveryFee,
         );
-        appliedCode = String(redeemJson.promoCode || appliedPromo.promoCode);
+        appliedCode = redeemResult.promoCode;
       }
 
       const effectivePaymentMethod: PaymentMethod =
@@ -637,14 +638,7 @@ export function CheckoutModal({
       });
     } catch (err) {
       if (promoRedemptionId) {
-        try {
-          await authFetch('/api/promos/rollback', {
-            method: 'POST',
-            body: JSON.stringify({ redemptionId: promoRedemptionId }),
-          });
-        } catch {
-          // ignore rollback error
-        }
+        await rollbackPromoRedemptionFirestore(promoRedemptionId);
       }
       setError(err instanceof Error ? err.message : 'Unable to place order. Please try again.');
     } finally {

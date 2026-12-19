@@ -39,7 +39,12 @@ import type {
   PaymentRecord,
   PaymentStatus,
   Product,
+  PromoRedemptionAdminRecord,
+  PromoStatsSummary,
+  PromotionAdminRecord,
+  PromoValidationResult,
   ProofHistoryEntry,
+  PublicPromoBannerInfo,
   StaffAccount,
   UploadedFileMeta,
 } from '../types';
@@ -1523,3 +1528,506 @@ export async function deleteStaffAccountAdmin(staffEmail: string): Promise<void>
     handleFirestoreError(err, OperationType.DELETE, `staff_accounts/${key}`);
   }
 }
+
+// ================================
+// Promotions & Promo Redemptions (Firestore-backed — works on both dev & static/deployed hosts)
+// ================================
+
+function timestampToIso(val: unknown): string {
+  if (!val) return new Date().toISOString();
+  if (typeof val === 'string') return val;
+  if (typeof val === 'object' && val !== null && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  return new Date().toISOString();
+}
+
+export function sanitizePromoCode(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 40);
+}
+
+export function isPromoExpiredIso(expiresAt: string): boolean {
+  const ms = new Date(expiresAt).getTime();
+  if (!Number.isFinite(ms)) return true;
+  return Date.now() > ms;
+}
+
+export function toDateTimeLocalInputValue(raw: string | undefined): string {
+  if (!raw) return '2026-12-30T23:59';
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw)) return raw;
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '2026-12-30T23:59';
+  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 16);
+}
+
+function parsePromoExpiresAtToIso(raw: string | undefined): string {
+  const value = String(raw || '').trim();
+  if (!value) throw new Error('Please choose an expiration date and time.');
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) {
+    throw new Error('Invalid expiration date and time.');
+  }
+  return d.toISOString();
+}
+
+export function computePromoDiscountValues(params: {
+  promo: Pick<PromotionAdminRecord, 'discountAmount' | 'maxDiscountAmount' | 'freeOrderUnder20'>;
+  subtotal: number;
+  deliveryFee: number;
+}) {
+  const subtotal = Math.max(0, Math.round(Number(params.subtotal || 0) * 100) / 100);
+  const deliveryFee = Math.max(0, Math.round(Number(params.deliveryFee || 0) * 100) / 100);
+  const discountBase = Math.max(0, Number(params.promo.discountAmount || 0));
+  const maxCap = Number(params.promo.maxDiscountAmount || 0) > 0
+    ? Number(params.promo.maxDiscountAmount)
+    : discountBase;
+
+  let rawDiscount = 0;
+  if (params.promo.freeOrderUnder20 && subtotal >= 1 && subtotal <= 19) {
+    rawDiscount = Math.min(subtotal, maxCap > 0 ? maxCap : subtotal);
+  } else {
+    rawDiscount = Math.min(discountBase, maxCap, subtotal);
+  }
+
+  const discountAmount = Math.max(0, Math.round(rawDiscount * 100) / 100);
+  const discountedSubtotal = Math.max(0, Math.round((subtotal - discountAmount) * 100) / 100);
+  const finalTotal = Math.max(0, Math.round((discountedSubtotal + deliveryFee) * 100) / 100);
+
+  return { subtotal, discountAmount, discountedSubtotal, deliveryFee, finalTotal };
+}
+
+function mapPromoDoc(id: string, data: Record<string, unknown>): PromotionAdminRecord {
+  const expiresAt = typeof data.expiresAt === 'string' ? data.expiresAt : '';
+  return {
+    id,
+    name: String(data.name || ''),
+    code: String(data.code || id),
+    description: typeof data.description === 'string' ? data.description : '',
+    discountAmount: Number(data.discountAmount ?? 0),
+    minOrderAmount: Number(data.minOrderAmount ?? 0),
+    maxDiscountAmount: Number(data.maxDiscountAmount ?? 0),
+    freeOrderUnder20: data.freeOrderUnder20 !== false,
+    oneTimePerCustomer: data.oneTimePerCustomer !== false,
+    requiresFbFollow: data.requiresFbFollow !== false,
+    active: data.active !== false,
+    expiresAt,
+    expired: isPromoExpiredIso(expiresAt),
+    createdAt: timestampToIso(data.createdAt),
+    updatedAt: timestampToIso(data.updatedAt),
+  };
+}
+
+function mapRedemptionDoc(id: string, data: Record<string, unknown>): PromoRedemptionAdminRecord {
+  return {
+    id,
+    promoId: String(data.promoId || ''),
+    promoCode: String(data.promoCode || ''),
+    promoName: String(data.promoName || ''),
+    userId: String(data.userId || ''),
+    customerName: String(data.customerName || ''),
+    customerEmail: String(data.customerEmail || ''),
+    orderCode: String(data.orderCode || ''),
+    subtotal: Number(data.subtotal ?? 0),
+    discountAmount: Number(data.discountAmount ?? 0),
+    deliveryFee: Number(data.deliveryFee ?? 0),
+    finalTotal: Number(data.finalTotal ?? 0),
+    fbFollowConfirmed: Boolean(data.fbFollowConfirmed),
+    fbVerificationStatus:
+      data.fbVerificationStatus === 'VERIFIED' || data.fbVerificationStatus === 'REJECTED'
+        ? data.fbVerificationStatus
+        : 'PENDING',
+    redeemedAt: timestampToIso(data.redeemedAt),
+    ...(data.verifiedBy ? { verifiedBy: String(data.verifiedBy) } : {}),
+    ...(data.verifiedAt ? { verifiedAt: timestampToIso(data.verifiedAt) } : {}),
+    ...(data.adminNote ? { adminNote: String(data.adminNote) } : {}),
+  };
+}
+
+export async function fetchPublicPromoBannerFirestore(): Promise<PublicPromoBannerInfo | null> {
+  try {
+    const snap = await getDoc(doc(db, 'public_promo_banner', 'active'));
+    if (!snap.exists()) return null;
+    const d = snap.data() as Record<string, unknown>;
+    const expiresAt = typeof d.expiresAt === 'string' ? d.expiresAt : undefined;
+    const expired = Boolean(d.expired) || (expiresAt ? isPromoExpiredIso(expiresAt) : false);
+    return {
+      available: Boolean(d.available) && !expired,
+      active: Boolean(d.active),
+      expired,
+      ...(typeof d.id === 'string' ? { id: d.id } : {}),
+      ...(typeof d.name === 'string' ? { name: d.name } : {}),
+      ...(typeof d.description === 'string' ? { description: d.description } : {}),
+      ...(typeof d.discountAmount === 'number' ? { discountAmount: d.discountAmount } : {}),
+      ...(typeof d.minOrderAmount === 'number' ? { minOrderAmount: d.minOrderAmount } : {}),
+      ...(typeof d.maxDiscountAmount === 'number' ? { maxDiscountAmount: d.maxDiscountAmount } : {}),
+      ...(typeof d.freeOrderUnder20 === 'boolean' ? { freeOrderUnder20: d.freeOrderUnder20 } : {}),
+      ...(typeof d.requiresFbFollow === 'boolean' ? { requiresFbFollow: d.requiresFbFollow } : {}),
+      ...(expiresAt ? { expiresAt } : {}),
+      message: String(d.message || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function syncPublicPromoBannerFirestore(
+  knownPromos?: PromotionAdminRecord[],
+): Promise<void> {
+  let list = knownPromos;
+  if (!list) {
+    const snap = await getDocs(query(collection(db, 'promotions'), limit(100)));
+    list = snap.docs.map((d) => mapPromoDoc(d.id, d.data() as Record<string, unknown>));
+  }
+  const activeValid = list
+    .filter((p) => p.active && !isPromoExpiredIso(p.expiresAt))
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+
+  const chosen = activeValid[0];
+  const bannerRef = doc(db, 'public_promo_banner', 'active');
+
+  if (!chosen) {
+    await setDoc(bannerRef, {
+      available: false,
+      active: false,
+      expired: false,
+      message: 'No active promotion right now.',
+      updatedAt: serverTimestamp(),
+    });
+    return;
+  }
+
+  const expiryText = new Date(chosen.expiresAt).toLocaleDateString('en-PH', {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+
+  await setDoc(bannerRef, {
+    available: true,
+    active: true,
+    expired: false,
+    id: chosen.id.slice(0, 64),
+    name: chosen.name.slice(0, 120),
+    description: (chosen.description || '').slice(0, 400),
+    discountAmount: Math.max(0, Number(chosen.discountAmount || 0)),
+    minOrderAmount: Math.max(0, Number(chosen.minOrderAmount || 0)),
+    maxDiscountAmount: Math.max(0, Number(chosen.maxDiscountAmount || 0)),
+    freeOrderUnder20: Boolean(chosen.freeOrderUnder20),
+    requiresFbFollow: Boolean(chosen.requiresFbFollow),
+    expiresAt: chosen.expiresAt.slice(0, 64),
+    message: `VALID UNTIL ${expiryText.toUpperCase()}!`.slice(0, 200),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function fetchPromosAdminFirestore(): Promise<{
+  promotions: PromotionAdminRecord[];
+  redemptions: PromoRedemptionAdminRecord[];
+  stats: PromoStatsSummary;
+}> {
+  try {
+    const [promoSnap, redemptionSnap] = await Promise.all([
+      getDocs(query(collection(db, 'promotions'), limit(100))),
+      getDocs(query(collection(db, 'promo_redemptions'), limit(200))),
+    ]);
+
+    const redemptions = redemptionSnap.docs
+      .map((d) => mapRedemptionDoc(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => new Date(b.redeemedAt).getTime() - new Date(a.redeemedAt).getTime());
+
+    const promotions = promoSnap.docs
+      .map((d) => {
+        const promo = mapPromoDoc(d.id, d.data() as Record<string, unknown>);
+        const matched = redemptions.filter((r) => r.promoCode === promo.code);
+        return {
+          ...promo,
+          usageCount: matched.length,
+          totalDiscountGiven: Math.round(
+            matched.reduce((sum, r) => sum + Number(r.discountAmount || 0), 0) * 100,
+          ) / 100,
+        };
+      })
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+
+    const stats: PromoStatsSummary = {
+      totalRedemptions: redemptions.length,
+      totalDiscountsGiven:
+        Math.round(redemptions.reduce((sum, r) => sum + Number(r.discountAmount || 0), 0) * 100) /
+        100,
+      activePromosCount: promotions.filter((p) => p.active && !p.expired).length,
+      pendingFbVerificationCount: redemptions.filter((r) => r.fbVerificationStatus === 'PENDING')
+        .length,
+    };
+
+    return { promotions, redemptions, stats };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'promotions');
+  }
+}
+
+export async function savePromoAdminFirestore(params: {
+  existingCodeId?: string;
+  name: string;
+  code: string;
+  description?: string;
+  discountAmount: number;
+  minOrderAmount: number;
+  maxDiscountAmount: number;
+  freeOrderUnder20: boolean;
+  oneTimePerCustomer: boolean;
+  requiresFbFollow: boolean;
+  active: boolean;
+  expiresAt: string;
+}): Promise<string> {
+  const name = params.name.trim().slice(0, 120);
+  const code = sanitizePromoCode(params.code);
+  const description = (params.description || '').trim().slice(0, 400);
+  const discountAmount = Number.isFinite(Number(params.discountAmount))
+    ? Math.max(0, Math.min(100000, Number(params.discountAmount)))
+    : 20;
+  const minOrderAmount = Number.isFinite(Number(params.minOrderAmount))
+    ? Math.max(0, Math.min(1000000, Number(params.minOrderAmount)))
+    : 0;
+  const maxDiscountAmount = Number.isFinite(Number(params.maxDiscountAmount))
+    ? Math.max(0, Math.min(100000, Number(params.maxDiscountAmount)))
+    : discountAmount;
+  const expiresAtIso = parsePromoExpiresAtToIso(params.expiresAt);
+
+  if (!name) throw new Error('Promo name is required.');
+  if (code.length < 2) {
+    throw new Error('Promo code must be at least 2 characters (letters, numbers, _ or -).');
+  }
+
+  const targetRef = doc(db, 'promotions', code);
+  const existingCode = params.existingCodeId ? sanitizePromoCode(params.existingCodeId) : '';
+
+  try {
+    const isRename = Boolean(existingCode && existingCode !== code);
+    const targetSnap = await getDoc(targetRef);
+
+    if ((!existingCode || isRename) && targetSnap.exists()) {
+      throw new Error(`Promo code "${code}" already exists.`);
+    }
+
+    const payload = {
+      name,
+      code,
+      description,
+      discountAmount,
+      minOrderAmount,
+      maxDiscountAmount,
+      freeOrderUnder20: Boolean(params.freeOrderUnder20),
+      oneTimePerCustomer: Boolean(params.oneTimePerCustomer),
+      requiresFbFollow: Boolean(params.requiresFbFollow),
+      active: Boolean(params.active),
+      expiresAt: expiresAtIso,
+    };
+
+    if (existingCode && !isRename && targetSnap.exists()) {
+      await updateDoc(targetRef, {
+        ...payload,
+        updatedAt: serverTimestamp(),
+      });
+    } else if (isRename) {
+      const oldRef = doc(db, 'promotions', existingCode);
+      const batch = writeBatch(db);
+      batch.set(targetRef, {
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.delete(oldRef);
+      await batch.commit();
+    } else {
+      await setDoc(targetRef, {
+        ...payload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await syncPublicPromoBannerFirestore().catch(() => {});
+    return code;
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('already exists') || err.message.includes('required') || err.message.includes('must be') || err.message.includes('Invalid expiration'))) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `promotions/${code}`);
+  }
+}
+
+export async function togglePromoActiveAdminFirestore(code: string, active: boolean): Promise<void> {
+  const cleanCode = sanitizePromoCode(code);
+  try {
+    await updateDoc(doc(db, 'promotions', cleanCode), {
+      active: Boolean(active),
+      updatedAt: serverTimestamp(),
+    });
+    await syncPublicPromoBannerFirestore().catch(() => {});
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `promotions/${cleanCode}`);
+  }
+}
+
+export async function deletePromoAdminFirestore(code: string): Promise<void> {
+  const cleanCode = sanitizePromoCode(code);
+  try {
+    await deleteDoc(doc(db, 'promotions', cleanCode));
+    await syncPublicPromoBannerFirestore().catch(() => {});
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `promotions/${cleanCode}`);
+  }
+}
+
+export async function verifyPromoRedemptionFbAdminFirestore(params: {
+  redemptionId: string;
+  status: 'PENDING' | 'VERIFIED' | 'REJECTED';
+  adminEmail: string;
+  adminNote?: string;
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'promo_redemptions', params.redemptionId), {
+      fbVerificationStatus: params.status,
+      verifiedBy: params.adminEmail.slice(0, 160),
+      verifiedAt: serverTimestamp(),
+      ...(params.adminNote ? { adminNote: params.adminNote.trim().slice(0, 300) } : {}),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `promo_redemptions/${params.redemptionId}`);
+  }
+}
+
+export async function validatePromoCodeFirestore(params: {
+  code: string;
+  userId: string;
+  subtotal: number;
+  deliveryFee: number;
+  fbFollowConfirmed: boolean;
+}): Promise<PromoValidationResult> {
+  const cleanCode = sanitizePromoCode(params.code);
+  if (!cleanCode || cleanCode.length < 2) {
+    return { valid: false, error: 'Please enter a valid promo code.' };
+  }
+  const snap = await getDoc(doc(db, 'promotions', cleanCode));
+  if (!snap.exists()) {
+    return { valid: false, error: 'Promo code not found. Please check our Facebook Page BIO.' };
+  }
+  const promo = mapPromoDoc(snap.id, snap.data() as Record<string, unknown>);
+  if (!promo.active) {
+    return { valid: false, error: 'This promo code is currently disabled.' };
+  }
+  if (promo.expired) {
+    return { valid: false, expired: true, error: 'This promo code has already expired.' };
+  }
+  if (promo.requiresFbFollow && !params.fbFollowConfirmed) {
+    return {
+      valid: false,
+      error: "Please confirm that you are following JM's Layout and Printing Services on Facebook.",
+    };
+  }
+  if (params.subtotal < promo.minOrderAmount) {
+    return {
+      valid: false,
+      error: `Minimum order of ${formatPhp(promo.minOrderAmount)} is required for this promo.`,
+    };
+  }
+  if (promo.oneTimePerCustomer) {
+    const detId = `${promo.code}_${params.userId}`.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+    const existing = await getDoc(doc(db, 'promo_redemptions', detId));
+    if (existing.exists()) {
+      return { valid: false, error: 'You have already redeemed this promo code.' };
+    }
+  }
+
+  const calc = computePromoDiscountValues({
+    promo,
+    subtotal: params.subtotal,
+    deliveryFee: params.deliveryFee,
+  });
+
+  return {
+    valid: true,
+    promoId: promo.id,
+    promoName: promo.name,
+    promoCode: promo.code,
+    expiresAt: promo.expiresAt,
+    requiresFbFollow: promo.requiresFbFollow,
+    freeOrderRuleApplied: promo.freeOrderUnder20 && calc.subtotal >= 1 && calc.subtotal <= 19,
+    subtotal: calc.subtotal,
+    discountAmount: calc.discountAmount,
+    discountedSubtotal: calc.discountedSubtotal,
+    deliveryFee: calc.deliveryFee,
+    finalTotal: calc.finalTotal,
+    message: `Promo applied! You saved ${formatPhp(calc.discountAmount)}.`,
+  };
+}
+
+export async function redeemPromoCodeFirestore(params: {
+  code: string;
+  userId: string;
+  customerName: string;
+  customerEmail: string;
+  orderCode: string;
+  subtotal: number;
+  deliveryFee: number;
+  fbFollowConfirmed: boolean;
+}): Promise<{ redemptionId: string; discountAmount: number; finalTotal: number; promoCode: string }> {
+  const check = await validatePromoCodeFirestore({
+    code: params.code,
+    userId: params.userId,
+    subtotal: params.subtotal,
+    deliveryFee: params.deliveryFee,
+    fbFollowConfirmed: params.fbFollowConfirmed,
+  });
+  if (!check.valid || !check.promoCode) {
+    throw new Error(check.error || 'Promo code is not valid.');
+  }
+
+  const promoSnap = await getDoc(doc(db, 'promotions', check.promoCode));
+  const oneTime = promoSnap.exists() ? promoSnap.data().oneTimePerCustomer !== false : true;
+  const redemptionId = oneTime
+    ? `${check.promoCode}_${params.userId}`.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128)
+    : `rdm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  const discountAmount = Number(check.discountAmount || 0);
+  const finalTotal = Number(check.finalTotal || 0);
+
+  await setDoc(doc(db, 'promo_redemptions', redemptionId), {
+    promoId: check.promoId || check.promoCode,
+    promoCode: check.promoCode,
+    promoName: (check.promoName || check.promoCode).slice(0, 120),
+    userId: params.userId,
+    customerName: params.customerName.trim().slice(0, 120),
+    customerEmail: params.customerEmail.trim().slice(0, 160),
+    orderCode: params.orderCode.trim().slice(0, 32),
+    subtotal: Number(check.subtotal || 0),
+    discountAmount,
+    deliveryFee: Number(check.deliveryFee || 0),
+    finalTotal,
+    fbFollowConfirmed: Boolean(params.fbFollowConfirmed),
+    fbVerificationStatus: 'PENDING',
+    redeemedAt: serverTimestamp(),
+  });
+
+  return {
+    redemptionId,
+    discountAmount,
+    finalTotal,
+    promoCode: check.promoCode,
+  };
+}
+
+export async function rollbackPromoRedemptionFirestore(redemptionId: string): Promise<void> {
+  if (!redemptionId) return;
+  try {
+    await deleteDoc(doc(db, 'promo_redemptions', redemptionId));
+  } catch {
+    // best-effort rollback
+  }
+}
+

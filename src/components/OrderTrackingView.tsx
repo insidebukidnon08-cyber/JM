@@ -18,7 +18,13 @@ import {
   Zap,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { authFetch, formatFirebaseAuthError, logOut, signInWithGoogle } from '../lib/firebase';
+import {
+  authFetch,
+  formatFirebaseAuthError,
+  logOut,
+  parseJsonResponse,
+  signInWithGoogle,
+} from '../lib/firebase';
 import {
   fetchCustomerOrders,
   fetchOrderItems,
@@ -147,8 +153,15 @@ export function OrderTrackingView({
         method: 'POST',
         body: formData,
       });
-      const json = await resp.json();
-      if (!resp.ok) throw new Error(json?.error || 'Receipt upload failed');
+      const json = await parseJsonResponse<{
+        error?: string;
+        fileName: string;
+        storedName: string;
+        fileUrl: string;
+        mimeType: string;
+        fileSize: number;
+      }>(resp, 'Receipt upload failed because the upload server is unavailable.');
+      if (!resp.ok || !json) throw new Error(json?.error || 'Receipt upload failed');
 
       await resubmitPaymentReceipt({
         orderId: order.id,

@@ -184,3 +184,19 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
   }
   return fetch(input, { ...init, headers });
 }
+
+export async function parseJsonResponse<T = Record<string, unknown>>(
+  resp: Response,
+  fallbackError = 'Service returned an unexpected response.',
+): Promise<T | null> {
+  const raw = await resp.text();
+  if (!raw.trim()) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    if (!resp.ok) {
+      throw new Error(`${fallbackError} (${resp.status})`);
+    }
+    throw new Error(fallbackError);
+  }
+}

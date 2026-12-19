@@ -42,6 +42,7 @@ import {
   FIREBASE_PROJECT_ID,
   formatFirebaseAuthError,
   logOut,
+  parseJsonResponse,
   signInWithGoogle,
   signInWithGoogleRedirect,
   type ParsedAuthError,
@@ -52,6 +53,7 @@ import {
   confirmCodPaymentAdmin,
   deleteCategoryAdmin,
   deleteProductAdmin,
+  deletePromoAdminFirestore,
   fetchAllCustomersAdmin,
   fetchAllOrdersAdmin,
   fetchAllPaymentsAdmin,
@@ -59,6 +61,7 @@ import {
   fetchInventoryItemsAdmin,
   fetchOrderItems,
   fetchProducts,
+  fetchPromosAdminFirestore,
   fetchProofHistory,
   fetchStaffAccountsAdmin,
   formatFirestoreDate,
@@ -68,11 +71,15 @@ import {
   saveBusinessSettingsAdmin,
   saveCategoryAdmin,
   saveProductAdmin,
+  savePromoAdminFirestore,
   seedCatalogToFirestore,
   subscribeToAllOrdersAdmin,
   toDateObj,
+  toDateTimeLocalInputValue,
+  togglePromoActiveAdminFirestore,
   updateOrderStatusAdmin,
   uploadOrderDraftAdmin,
+  verifyPromoRedemptionFbAdminFirestore,
   type ResolvedAdminAccess,
 } from '../lib/firestoreStore';
 import {
@@ -443,26 +450,30 @@ export function AdminPortal({
       try {
         const ledgerResp = await authFetch('/api/admin/paymongo-ledger');
         if (ledgerResp.ok) {
-          const ledgerJson = await ledgerResp.json();
-          setLedgerTxns(ledgerJson.transactions || []);
-          setWebhookLogs(ledgerJson.webhookLogs || []);
-          setPaymongoLive(Boolean(ledgerJson.liveConfigured));
+          const contentType = ledgerResp.headers.get('content-type') || '';
+          if (contentType.includes('application/json')) {
+            const ledgerJson = await parseJsonResponse<{
+              transactions?: typeof ledgerTxns;
+              webhookLogs?: typeof webhookLogs;
+              liveConfigured?: boolean;
+            }>(ledgerResp, 'Unable to load payment ledger.');
+            if (ledgerJson) {
+              setLedgerTxns(ledgerJson.transactions || []);
+              setWebhookLogs(ledgerJson.webhookLogs || []);
+              setPaymongoLive(Boolean(ledgerJson.liveConfigured));
+            }
+          }
         }
       } catch {
         // ledger endpoint unavailable
       }
       try {
-        const promoResp = await authFetch('/api/admin/promos');
-        if (promoResp.ok) {
-          const promoJson = await promoResp.json();
-          setPromotions(promoJson.promotions || []);
-          setPromoRedemptions(promoJson.redemptions || []);
-          if (promoJson.stats) {
-            setPromoStats(promoJson.stats);
-          }
-        }
-      } catch {
-        // promos endpoint unavailable
+        const promoData = await fetchPromosAdminFirestore();
+        setPromotions(promoData.promotions);
+        setPromoRedemptions(promoData.redemptions);
+        setPromoStats(promoData.stats);
+      } catch (err) {
+        console.warn('Unable to load promotions from Firestore:', err);
       }
     } finally {
       setLoadingData(false);
@@ -553,7 +564,10 @@ export function AdminPortal({
         method: 'POST',
         body: JSON.stringify({ passcode: passcodeInput }),
       });
-      const json = await resp.json();
+      const json = await parseJsonResponse<{ error?: string }>(
+        resp,
+        'Passcode verification endpoint is unavailable on this deployment.',
+      );
       if (!resp.ok) {
         throw new Error(json?.error || 'Incorrect admin passcode');
       }
@@ -777,8 +791,15 @@ export function AdminPortal({
         method: 'POST',
         body: formData,
       });
-      const json = await resp.json();
-      if (!resp.ok) {
+      const json = await parseJsonResponse<{
+        error?: string;
+        fileName: string;
+        storedName: string;
+        fileUrl: string;
+        mimeType: string;
+        fileSize: number;
+      }>(resp, 'Draft upload failed because the upload server is unavailable.');
+      if (!resp.ok || !json) {
         throw new Error(json?.error || 'Draft upload failed.');
       }
       const nextVersion = await uploadOrderDraftAdmin({
@@ -890,8 +911,11 @@ export function AdminPortal({
         method: 'POST',
         body: formData,
       });
-      const json = await resp.json();
-      if (!resp.ok) throw new Error(json?.error || 'Image upload failed');
+      const json = await parseJsonResponse<{ error?: string; fileUrl: string }>(
+        resp,
+        'Image upload failed because the upload server is unavailable.',
+      );
+      if (!resp.ok || !json) throw new Error(json?.error || 'Image upload failed');
       setEditingProduct((prev) => (prev ? { ...prev, imageUrl: json.fileUrl } : null));
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to upload product image');
@@ -982,27 +1006,20 @@ export function AdminPortal({
     setSavingPromo(true);
     try {
       const isEdit = Boolean(editingPromo.id);
-      const endpoint = isEdit ? `/api/admin/promos/${editingPromo.id}` : '/api/admin/promos';
-      const resp = await authFetch(endpoint, {
-        method: isEdit ? 'PATCH' : 'POST',
-        body: JSON.stringify({
-          name: editingPromo.name,
-          code: editingPromo.code,
-          description: editingPromo.description || '',
-          discountAmount: Number(editingPromo.discountAmount ?? 20),
-          minOrderAmount: Number(editingPromo.minOrderAmount ?? 1),
-          maxDiscountAmount: Number(editingPromo.maxDiscountAmount ?? 20),
-          freeOrderUnder20: editingPromo.freeOrderUnder20 !== false,
-          oneTimePerCustomer: editingPromo.oneTimePerCustomer !== false,
-          requiresFbFollow: editingPromo.requiresFbFollow !== false,
-          active: editingPromo.active !== false,
-          expiresAt: editingPromo.expiresAt,
-        }),
+      await savePromoAdminFirestore({
+        existingCodeId: editingPromo.id,
+        name: editingPromo.name || '',
+        code: editingPromo.code || '',
+        description: editingPromo.description || '',
+        discountAmount: Number(editingPromo.discountAmount ?? 20),
+        minOrderAmount: Number(editingPromo.minOrderAmount ?? 1),
+        maxDiscountAmount: Number(editingPromo.maxDiscountAmount ?? 20),
+        freeOrderUnder20: editingPromo.freeOrderUnder20 !== false,
+        oneTimePerCustomer: editingPromo.oneTimePerCustomer !== false,
+        requiresFbFollow: editingPromo.requiresFbFollow !== false,
+        active: editingPromo.active !== false,
+        expiresAt: editingPromo.expiresAt || '',
       });
-      const json = await resp.json();
-      if (!resp.ok) {
-        throw new Error(json?.error || 'Failed to save promo code');
-      }
       setEditingPromo(null);
       await loadAdminData();
       onPromosUpdated?.();
@@ -1017,12 +1034,7 @@ export function AdminPortal({
   const handleTogglePromoActive = async (promo: PromotionAdminRecord) => {
     setActionError('');
     try {
-      const resp = await authFetch(`/api/admin/promos/${promo.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ active: !promo.active }),
-      });
-      const json = await resp.json();
-      if (!resp.ok) throw new Error(json?.error || 'Failed to update promo status');
+      await togglePromoActiveAdminFirestore(promo.id, !promo.active);
       await loadAdminData();
       onPromosUpdated?.();
       setActionMsg(`Promo ${promo.code} ${!promo.active ? 'enabled' : 'disabled'}.`);
@@ -1034,11 +1046,7 @@ export function AdminPortal({
   const handleDeletePromo = async (promo: PromotionAdminRecord) => {
     setActionError('');
     try {
-      const resp = await authFetch(`/api/admin/promos/${promo.id}`, {
-        method: 'DELETE',
-      });
-      const json = await resp.json();
-      if (!resp.ok) throw new Error(json?.error || 'Failed to delete promo');
+      await deletePromoAdminFirestore(promo.id);
       await loadAdminData();
       onPromosUpdated?.();
       setActionMsg(`Deleted promo code ${promo.code}.`);
@@ -1054,12 +1062,11 @@ export function AdminPortal({
     setActionError('');
     setVerifyingRedemptionId(redemption.id);
     try {
-      const resp = await authFetch(`/api/admin/promos/redemptions/${redemption.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ fbVerificationStatus: status }),
+      await verifyPromoRedemptionFbAdminFirestore({
+        redemptionId: redemption.id,
+        status,
+        adminEmail: user?.email || 'admin',
       });
-      const json = await resp.json();
-      if (!resp.ok) throw new Error(json?.error || 'Failed to update Facebook follow verification');
       await loadAdminData();
       setActionMsg(
         `Facebook follow status for ${redemption.customerName} (${redemption.orderCode}) marked ${status}.`,
@@ -1131,8 +1138,11 @@ export function AdminPortal({
         method: 'POST',
         body: formData,
       });
-      const json = await resp.json();
-      if (!resp.ok) throw new Error(json?.error || 'Logo upload failed');
+      const json = await parseJsonResponse<{ error?: string; fileUrl: string }>(
+        resp,
+        'Logo upload failed because the upload server is unavailable.',
+      );
+      if (!resp.ok || !json) throw new Error(json?.error || 'Logo upload failed');
       setSettingsForm((prev) => ({ ...prev, logoUrl: json.fileUrl }));
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to upload logo');
@@ -3500,7 +3510,41 @@ export function AdminPortal({
               </div>
 
               {promotions.length === 0 ? (
-                <p className="text-xs text-[#89818A] py-4">No promotions configured yet.</p>
+                <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+                  <p className="text-xs text-[#89818A]">No promotions configured yet.</p>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setActionError('');
+                      try {
+                        await savePromoAdminFirestore({
+                          name: "🎄 JM'S CHRISTMAS SPECIAL PROMO 🎁",
+                          code: 'JMCHRISTMAS20',
+                          description:
+                            'Follow our Facebook Page and get ₱20 OFF your print order.',
+                          discountAmount: 20,
+                          minOrderAmount: 1,
+                          maxDiscountAmount: 20,
+                          freeOrderUnder20: true,
+                          oneTimePerCustomer: true,
+                          requiresFbFollow: true,
+                          active: true,
+                          expiresAt: '2026-12-30T23:59',
+                        });
+                        await loadAdminData();
+                        onPromosUpdated?.();
+                        setActionMsg('Loaded default Christmas promo (JMCHRISTMAS20).');
+                      } catch (err) {
+                        setActionError(
+                          err instanceof Error ? err.message : 'Unable to load default promo.',
+                        );
+                      }
+                    }}
+                    className="px-4 py-2 rounded-full border border-[#FCE4EC] bg-white hover:border-[#F43F78] text-xs font-medium text-[#29232A]"
+                  >
+                    Load Default Christmas Promo
+                  </button>
+                </div>
               ) : (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   {promotions.map((promo) => {
@@ -3604,30 +3648,23 @@ export function AdminPortal({
                               type="button"
                               onClick={() => {
                                 setPromoModalError('');
-                                const expDate = new Date(promo.expiresAt);
-                                const localIso = Number.isNaN(expDate.getTime())
-                                  ? '2026-12-30T23:59'
-                                  : new Date(
-                                      expDate.getTime() - expDate.getTimezoneOffset() * 60000,
-                                    )
-                                      .toISOString()
-                                      .slice(0, 16);
-                                setEditingPromo({ ...promo, expiresAt: localIso });
+                                setEditingPromo({
+                                  ...promo,
+                                  expiresAt: toDateTimeLocalInputValue(promo.expiresAt),
+                                });
                               }}
                               className="pink-btn-primary px-3.5 py-1.5 rounded-full text-xs font-medium"
                             >
                               Edit
                             </button>
-                            {promo.id !== 'promo-christmas-2026' && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeletePromo(promo)}
-                                className="p-1.5 rounded-full text-[#89818A] hover:text-red-600"
-                                aria-label={`Delete ${promo.code}`}
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePromo(promo)}
+                              className="p-1.5 rounded-full text-[#89818A] hover:text-red-600"
+                              aria-label={`Delete ${promo.code}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
                           </div>
                         </div>
                       </div>

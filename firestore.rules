@@ -402,6 +402,86 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPromotion(data) {
+      return data.keys().hasAll([
+          'name', 'code', 'discountAmount', 'minOrderAmount', 'maxDiscountAmount',
+          'freeOrderUnder20', 'oneTimePerCustomer', 'requiresFbFollow', 'active',
+          'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'code', 'description', 'discountAmount', 'minOrderAmount', 'maxDiscountAmount',
+          'freeOrderUnder20', 'oneTimePerCustomer', 'requiresFbFollow', 'active',
+          'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 40 && data.code.matches('^[A-Z0-9_\\-]+$')
+        && (!('description' in data) || (data.description is string && data.description.size() <= 400))
+        && data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 100000
+        && data.minOrderAmount is number && data.minOrderAmount >= 0 && data.minOrderAmount <= 1000000
+        && data.maxDiscountAmount is number && data.maxDiscountAmount >= 0 && data.maxDiscountAmount <= 100000
+        && data.freeOrderUnder20 is bool
+        && data.oneTimePerCustomer is bool
+        && data.requiresFbFollow is bool
+        && data.active is bool
+        && data.expiresAt is string && data.expiresAt.size() >= 4 && data.expiresAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicPromoBanner(data) {
+      return data.keys().hasAll(['available', 'active', 'expired', 'message', 'updatedAt'])
+        && data.keys().hasOnly([
+          'available', 'active', 'expired', 'id', 'name', 'description',
+          'discountAmount', 'minOrderAmount', 'maxDiscountAmount', 'freeOrderUnder20',
+          'requiresFbFollow', 'expiresAt', 'message', 'updatedAt'
+        ])
+        && data.available is bool
+        && data.active is bool
+        && data.expired is bool
+        && (!('id' in data) || (data.id is string && data.id.size() <= 64))
+        && (!('name' in data) || (data.name is string && data.name.size() <= 120))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 400))
+        && (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 100000))
+        && (!('minOrderAmount' in data) || (data.minOrderAmount is number && data.minOrderAmount >= 0 && data.minOrderAmount <= 1000000))
+        && (!('maxDiscountAmount' in data) || (data.maxDiscountAmount is number && data.maxDiscountAmount >= 0 && data.maxDiscountAmount <= 100000))
+        && (!('freeOrderUnder20' in data) || data.freeOrderUnder20 is bool)
+        && (!('requiresFbFollow' in data) || data.requiresFbFollow is bool)
+        && (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 64))
+        && data.message is string && data.message.size() <= 200
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPromoRedemption(data) {
+      return data.keys().hasAll([
+          'promoId', 'promoCode', 'promoName', 'userId', 'customerName', 'customerEmail',
+          'orderCode', 'subtotal', 'discountAmount', 'deliveryFee', 'finalTotal',
+          'fbFollowConfirmed', 'fbVerificationStatus', 'redeemedAt'
+        ])
+        && data.keys().hasOnly([
+          'promoId', 'promoCode', 'promoName', 'userId', 'customerName', 'customerEmail',
+          'orderCode', 'subtotal', 'discountAmount', 'deliveryFee', 'finalTotal',
+          'fbFollowConfirmed', 'fbVerificationStatus', 'redeemedAt',
+          'verifiedBy', 'verifiedAt', 'adminNote'
+        ])
+        && data.promoId is string && data.promoId.size() >= 1 && data.promoId.size() <= 64
+        && data.promoCode is string && data.promoCode.size() >= 2 && data.promoCode.size() <= 40
+        && data.promoName is string && data.promoName.size() >= 1 && data.promoName.size() <= 120
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && data.customerEmail is string && data.customerEmail.size() >= 3 && data.customerEmail.size() <= 160
+        && data.orderCode is string && data.orderCode.size() >= 4 && data.orderCode.size() <= 32
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 10000000
+        && data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 100000
+        && data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 100000
+        && data.finalTotal is number && data.finalTotal >= 0 && data.finalTotal <= 10000000
+        && data.fbFollowConfirmed is bool
+        && data.fbVerificationStatus in ['PENDING', 'VERIFIED', 'REJECTED']
+        && data.redeemedAt is timestamp
+        && (!('verifiedBy' in data) || (data.verifiedBy is string && data.verifiedBy.size() <= 160))
+        && (!('verifiedAt' in data) || data.verifiedAt is timestamp)
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300));
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
@@ -622,6 +702,44 @@ service cloud.firestore {
       allow create, update: if isValidId(settingId) && isAdmin() && isValidBusinessSettings(incoming())
         && incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    match /promotions/{promoCode} {
+      allow get: if isValidId(promoCode) && (isSignedIn() || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(promoCode) && isAdmin() && isValidPromotion(incoming())
+        && incoming().code == promoCode
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(promoCode) && isAdmin() && isValidPromotion(incoming())
+        && incoming().code == promoCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(promoCode) && isAdmin();
+    }
+
+    match /public_promo_banner/{bannerId} {
+      allow get: if isValidId(bannerId) && bannerId == 'active';
+      allow list: if false;
+      allow create, update: if isValidId(bannerId) && bannerId == 'active' && isAdmin()
+        && isValidPublicPromoBanner(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(bannerId) && bannerId == 'active' && isAdmin();
+    }
+
+    match /promo_redemptions/{redemptionId} {
+      allow get: if isValidId(redemptionId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(redemptionId) && isVerifiedUser() && isValidPromoRedemption(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().fbVerificationStatus == 'PENDING'
+        && incoming().redeemedAt == request.time
+        && exists(/databases/$(database)/documents/promotions/$(incoming().promoCode));
+      allow update: if isValidId(redemptionId) && isAdmin() && isValidPromoRedemption(incoming())
+        && incoming().userId == existing().userId
+        && incoming().promoId == existing().promoId
+        && incoming().redeemedAt == existing().redeemedAt;
+      allow delete: if isValidId(redemptionId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
     }
 
     match /test/{docId} {
