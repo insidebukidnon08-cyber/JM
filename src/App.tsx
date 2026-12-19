@@ -222,6 +222,10 @@ function MainApp() {
       setTimeout(() => {
         document.getElementById('services-catalog')?.scrollIntoView({ behavior: 'smooth' });
       }, 60);
+    } else if (route === 'about') {
+      setTimeout(() => {
+        document.getElementById('about-us')?.scrollIntoView({ behavior: 'smooth' });
+      }, 60);
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -535,7 +539,7 @@ function MainApp() {
       )}
 
       <main className="flex-1">
-        {(activeRoute === 'home' || activeRoute === 'services') && (
+        {(activeRoute === 'home' || activeRoute === 'services' || activeRoute === 'about') && (
           <StorefrontView
             products={products}
             categories={categories}

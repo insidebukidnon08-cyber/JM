@@ -19,7 +19,7 @@ import { BUSINESS_LOGO_URL } from '../data/seedCatalog';
 import { signInWithGoogle } from '../lib/firebase';
 import type { BusinessSettings } from '../types';
 
-export type ActiveRoute = 'home' | 'services' | 'orders' | 'admin';
+export type ActiveRoute = 'home' | 'services' | 'about' | 'orders' | 'admin';
 
 export interface ClientNotificationItem {
   id: string;
@@ -82,6 +82,7 @@ export function Navbar({
   const navItems: { id: ActiveRoute; label: string }[] = [
     { id: 'home', label: 'Home' },
     { id: 'services', label: 'Services' },
+    { id: 'about', label: 'About Us' },
     { id: 'orders', label: 'My Orders' },
     { id: 'admin', label: 'Admin' },
   ];
@@ -162,7 +163,7 @@ export function Navbar({
                   key={item.id}
                   type="button"
                   onClick={() => handleLinkClick(item.id)}
-                  className={`px-4 py-1.5 rounded-full whitespace-nowrap shrink-0 glass-nav-pill ${
+                  className={`px-3 lg:px-4 py-1.5 rounded-full whitespace-nowrap shrink-0 glass-nav-pill ${
                     isActive ? 'glass-nav-pill-active' : ''
                   }`}
                 >

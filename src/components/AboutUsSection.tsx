@@ -116,7 +116,7 @@ export function AboutUsSection({ settings }: AboutUsSectionProps) {
     <section
       id="about-us"
       aria-labelledby="about-us-heading"
-      className="relative overflow-hidden bg-white border-y border-[#FCE4EC] py-16 sm:py-24"
+      className="relative overflow-hidden scroll-mt-20 bg-white border-y border-[#FCE4EC] py-16 sm:py-24"
     >
       {/* Subtle Ambient Blush Wash */}
       <div
