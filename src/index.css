@@ -630,4 +630,34 @@
   }
 }
 
+/* ============================================================
+   Owner Portrait Light Sweep Shine
+   ============================================================ */
+@keyframes ownerPortraitSweep {
+  0%, 10% {
+    transform: translateX(-95px);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.92;
+  }
+  44% {
+    opacity: 0.92;
+  }
+  52%, 100% {
+    transform: translateX(175px);
+    opacity: 0;
+  }
+}
 
+.owner-portrait-shine-beam {
+  animation: ownerPortraitSweep 4.6s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .owner-portrait-shine-beam {
+    animation: none;
+    opacity: 0;
+  }
+}

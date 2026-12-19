@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import {
   OWNER_ACCESSORIES,
   resolveOwnerAccessory,
@@ -13,6 +13,7 @@ interface OwnerPortraitProps {
   overrideAccessoryId?: OwnerAccessoryId;
   alt?: string;
   className?: string;
+  showShine?: boolean;
 }
 
 const cutoutCache = new Map<string, string>();
@@ -178,7 +179,9 @@ export function OwnerPortrait({
   overrideAccessoryId,
   alt = "Jay Matt E. Catalan - Owner of JM's Layout and Printing Services",
   className = '',
+  showShine = true,
 }: OwnerPortraitProps) {
+  const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const option =
     (overrideAccessoryId && OWNER_ACCESSORIES.find((a) => a.id === overrideAccessoryId)) ||
     resolveOwnerAccessory(settings, theme);
@@ -226,12 +229,74 @@ export function OwnerPortrait({
     );
   }
 
+  if (!showShine) {
+    return (
+      <img
+        src={resolvedSrc}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        className={`${className} opacity-100 transition-opacity duration-200`}
+      />
+    );
+  }
+
+  const filterId = `owner-alpha-filter-${reactId}`;
+  const maskId = `owner-alpha-mask-${reactId}`;
+  const gradId = `owner-shine-grad-${reactId}`;
+
   return (
-    <img
-      src={resolvedSrc}
-      alt={alt}
-      referrerPolicy="no-referrer"
-      className={`${className} opacity-100 transition-opacity duration-200`}
-    />
+    <span className="relative inline-flex items-end justify-center max-w-full overflow-hidden">
+      <img
+        src={resolvedSrc}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        className={`${className} opacity-100 transition-opacity duration-200`}
+      />
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 100 150"
+        preserveAspectRatio="xMidYMax meet"
+        className="pointer-events-none absolute inset-0 w-full h-full mix-blend-screen"
+      >
+        <defs>
+          <filter id={filterId} colorInterpolationFilters="sRGB">
+            <feColorMatrix
+              type="matrix"
+              values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 1 0"
+            />
+          </filter>
+          <mask id={maskId} maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="150">
+            <image
+              href={resolvedSrc}
+              x="0"
+              y="0"
+              width="100"
+              height="150"
+              preserveAspectRatio="xMidYMax meet"
+              filter={`url(#${filterId})`}
+            />
+          </mask>
+          <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0" />
+            <stop offset="28%" stopColor="#FFFFFF" stopOpacity="0.12" />
+            <stop offset="50%" stopColor="#FFF7FB" stopOpacity="0.52" />
+            <stop offset="72%" stopColor="#FFFFFF" stopOpacity="0.12" />
+            <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <g mask={`url(#${maskId})`}>
+          <g className="owner-portrait-shine-beam">
+            <rect
+              x="-24"
+              y="-30"
+              width="48"
+              height="220"
+              transform="rotate(22 50 75)"
+              fill={`url(#${gradId})`}
+            />
+          </g>
+        </g>
+      </svg>
+    </span>
   );
 }

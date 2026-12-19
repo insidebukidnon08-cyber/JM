@@ -220,6 +220,7 @@ export function AdminOwnerAccessoryCard({
                       settings={settingsForm}
                       overrideAccessoryId={acc.id}
                       alt={acc.label}
+                      showShine={false}
                       className="h-22 w-auto object-contain object-bottom"
                     />
                   </div>
