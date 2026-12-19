@@ -12,6 +12,8 @@ import {
   limit,
   serverTimestamp,
   writeBatch,
+  onSnapshot,
+  type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
@@ -26,6 +28,9 @@ import type {
   CustomerProfile,
   DeliveryOption,
   FulfillmentType,
+  InventoryItem,
+  LayoutApprovalStatus,
+  OrderItemFileMeta,
   OrderItemRecord,
   OrderRecord,
   OrderStatus,
@@ -34,6 +39,8 @@ import type {
   PaymentRecord,
   PaymentStatus,
   Product,
+  ProofHistoryEntry,
+  StaffAccount,
   UploadedFileMeta,
 } from '../types';
 
@@ -211,6 +218,30 @@ export async function syncCustomerProfile(params: {
   }
 }
 
+export async function fetchCustomerProfile(uid: string): Promise<{
+  uid: string;
+  fullName: string;
+  email: string;
+  phone?: string;
+  address?: string;
+} | null> {
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (snap.exists()) {
+      return snap.data() as {
+        uid: string;
+        fullName: string;
+        email: string;
+        phone?: string;
+        address?: string;
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 // Create Order Atomically with Order Items, Order Tracking, Payment, and Uploaded Files
 export async function createPrintOrder(params: {
   orderCode?: string;
@@ -224,6 +255,12 @@ export async function createPrintOrder(params: {
   orderNotes: string;
   paymentMethod: PaymentMethod;
   subtotal: number;
+  customLayoutRequested?: boolean;
+  designFee?: number;
+  rushOrderRequested?: boolean;
+  rushFee?: number;
+  bulkDiscountAmount?: number;
+  bulkDiscountPercent?: number;
   discountAmount?: number;
   promoCode?: string;
   promoRedemptionId?: string;
@@ -232,6 +269,7 @@ export async function createPrintOrder(params: {
   deliveryFeeConfirmed: boolean;
   totalAmount: number;
   items: CartItem[];
+  generalFiles?: UploadedFileMeta[];
   receiptFile?: UploadedFileMeta | null;
 }): Promise<{ orderId: string; orderCode: string; paymentId: string; txnRef: string }> {
   const orderRef = doc(collection(db, 'orders'));
@@ -296,6 +334,16 @@ export async function createPrintOrder(params: {
     paymentStatus: initialPaymentStatus,
     orderStatus: initialOrderStatus,
     subtotal: Number(params.subtotal),
+    ...(params.customLayoutRequested ? { customLayoutRequested: true, layoutApprovalStatus: 'PENDING_APPROVAL' as LayoutApprovalStatus } : {}),
+    ...(typeof params.designFee === 'number' && params.designFee > 0 ? { designFee: Number(params.designFee) } : {}),
+    ...(params.rushOrderRequested ? { rushOrderRequested: true } : {}),
+    ...(typeof params.rushFee === 'number' && params.rushFee > 0 ? { rushFee: Number(params.rushFee) } : {}),
+    ...(typeof params.bulkDiscountAmount === 'number' && params.bulkDiscountAmount > 0
+      ? { bulkDiscountAmount: Number(params.bulkDiscountAmount) }
+      : {}),
+    ...(typeof params.bulkDiscountPercent === 'number' && params.bulkDiscountPercent > 0
+      ? { bulkDiscountPercent: Math.min(80, Number(params.bulkDiscountPercent)) }
+      : {}),
     ...(typeof params.discountAmount === 'number' && params.discountAmount > 0
       ? { discountAmount: Number(params.discountAmount) }
       : {}),
@@ -310,6 +358,16 @@ export async function createPrintOrder(params: {
     deliveryFeeConfirmed: Boolean(params.deliveryFeeConfirmed),
     totalAmount: Number(params.totalAmount),
     itemCount: params.items.reduce((sum, i) => sum + i.quantity, 0),
+    ...(params.generalFiles && params.generalFiles.length > 0
+      ? {
+          generalFiles: params.generalFiles.slice(0, 10).map((f) => ({
+            fileName: f.fileName.slice(0, 200),
+            fileUrl: f.fileUrl.slice(0, 500),
+            mimeType: (f.mimeType || 'application/octet-stream').slice(0, 120),
+            fileSize: Number(f.fileSize || 0),
+          })),
+        }
+      : {}),
     ...(params.receiptFile
       ? {
           receiptUrl: params.receiptFile.fileUrl.slice(0, 500),
@@ -321,6 +379,23 @@ export async function createPrintOrder(params: {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
+
+  if (params.generalFiles && params.generalFiles.length > 0) {
+    for (const gf of params.generalFiles.slice(0, 10)) {
+      const gfRef = doc(collection(db, 'uploaded_files'));
+      batch.set(gfRef, {
+        orderId,
+        orderCode,
+        userId: params.userId,
+        fileName: gf.fileName.slice(0, 200),
+        storedName: gf.storedName.slice(0, 200),
+        fileUrl: gf.fileUrl.slice(0, 500),
+        mimeType: gf.mimeType.slice(0, 120),
+        fileSize: gf.fileSize,
+        createdAt: serverTimestamp(),
+      });
+    }
+  }
 
   if (params.receiptFile) {
     const receiptUploadRef = doc(collection(db, 'uploaded_files'));
@@ -339,22 +414,37 @@ export async function createPrintOrder(params: {
 
   for (const item of params.items) {
     const itemRef = doc(collection(db, 'orders', orderId, 'order_items'));
-    let fileId = '';
-    if (item.uploadedFile) {
+    const allItemFiles: UploadedFileMeta[] =
+      item.uploadedFiles && item.uploadedFiles.length > 0
+        ? item.uploadedFiles.slice(0, 10)
+        : item.uploadedFile
+          ? [item.uploadedFile]
+          : [];
+
+    const savedFileMetas: OrderItemFileMeta[] = [];
+    for (const uf of allItemFiles) {
       const ufRef = doc(collection(db, 'uploaded_files'));
-      fileId = ufRef.id;
       batch.set(ufRef, {
         orderId,
         orderCode,
         userId: params.userId,
-        fileName: item.uploadedFile.fileName.slice(0, 200),
-        storedName: item.uploadedFile.storedName.slice(0, 200),
-        fileUrl: item.uploadedFile.fileUrl.slice(0, 500),
-        mimeType: item.uploadedFile.mimeType.slice(0, 120),
-        fileSize: item.uploadedFile.fileSize,
+        fileName: uf.fileName.slice(0, 200),
+        storedName: uf.storedName.slice(0, 200),
+        fileUrl: uf.fileUrl.slice(0, 500),
+        mimeType: uf.mimeType.slice(0, 120),
+        fileSize: uf.fileSize,
         createdAt: serverTimestamp(),
       });
+      savedFileMetas.push({
+        fileId: ufRef.id,
+        fileName: uf.fileName.slice(0, 200),
+        fileUrl: uf.fileUrl.slice(0, 500),
+        mimeType: (uf.mimeType || 'application/octet-stream').slice(0, 120),
+        fileSize: Number(uf.fileSize || 0),
+      });
     }
+
+    const firstFile = savedFileMetas[0];
 
     batch.set(itemRef, {
       orderId,
@@ -366,9 +456,10 @@ export async function createPrintOrder(params: {
       quantity: Number(item.quantity),
       lineTotal: Number(item.product.basePrice * item.quantity),
       specifications: (item.specifications || '').slice(0, 500),
-      ...(fileId ? { fileId } : {}),
-      ...(item.uploadedFile?.fileName ? { fileName: item.uploadedFile.fileName.slice(0, 200) } : {}),
-      ...(item.uploadedFile?.fileUrl ? { fileUrl: item.uploadedFile.fileUrl.slice(0, 500) } : {}),
+      ...(firstFile?.fileId ? { fileId: firstFile.fileId } : {}),
+      ...(firstFile?.fileName ? { fileName: firstFile.fileName } : {}),
+      ...(firstFile?.fileUrl ? { fileUrl: firstFile.fileUrl } : {}),
+      ...(savedFileMetas.length > 0 ? { files: savedFileMetas } : {}),
     });
   }
 
@@ -512,6 +603,45 @@ export async function fetchCustomerOrders(userId: string): Promise<OrderRecord[]
   }
 }
 
+export function subscribeToCustomerOrders(
+  userId: string,
+  onUpdate: (orders: OrderRecord[], changedOrders: OrderRecord[], isInitial: boolean) => void,
+  onError?: (err: unknown) => void,
+): Unsubscribe {
+  let isInitial = true;
+  const q = query(
+    collection(db, 'orders'),
+    where('userId', '==', userId),
+    limit(50),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const orders = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }))
+        .sort((a, b) => (toDateObj(b.createdAt)?.getTime() || 0) - (toDateObj(a.createdAt)?.getTime() || 0));
+
+      const changedOrders: OrderRecord[] = [];
+      if (!isInitial) {
+        for (const change of snap.docChanges()) {
+          if (change.type === 'modified' || change.type === 'added') {
+            changedOrders.push({
+              id: change.doc.id,
+              ...(change.doc.data() as Omit<OrderRecord, 'id'>),
+            });
+          }
+        }
+      }
+      onUpdate(orders, changedOrders, isInitial);
+      isInitial = false;
+    },
+    (err) => {
+      if (onError) onError(err);
+      else console.error('Customer orders listener error:', err);
+    },
+  );
+}
+
 export async function fetchOrderItems(orderId: string): Promise<OrderItemRecord[]> {
   try {
     const snap = await getDocs(query(collection(db, 'orders', orderId, 'order_items'), limit(50)));
@@ -521,15 +651,65 @@ export async function fetchOrderItems(orderId: string): Promise<OrderItemRecord[
   }
 }
 
-// Admin Functions
-export async function checkIsAdminRecord(uid: string, email: string | null | undefined): Promise<boolean> {
-  if (email?.toLowerCase() === 'mjay63510@gmail.com') return true;
-  try {
-    const snap = await getDoc(doc(db, 'admins', uid));
-    return snap.exists();
-  } catch {
-    return false;
+// Admin & Staff RBAC Functions
+export interface ResolvedAdminAccess {
+  allowed: boolean;
+  isOwner: boolean;
+  role: 'OWNER' | 'ADMIN' | 'STAFF' | null;
+  permissions: string[];
+  staffName?: string;
+}
+
+export async function getCurrentStaffAccess(
+  uid: string,
+  email: string | null | undefined,
+): Promise<ResolvedAdminAccess> {
+  const lowerEmail = email?.trim().toLowerCase() || '';
+  if (lowerEmail === 'mjay63510@gmail.com') {
+    return { allowed: true, isOwner: true, role: 'OWNER', permissions: ['*'] };
   }
+  try {
+    const adminSnap = await getDoc(doc(db, 'admins', uid));
+    if (adminSnap.exists()) {
+      const data = adminSnap.data() as { role?: 'OWNER' | 'ADMIN' | 'STAFF'; name?: string };
+      return {
+        allowed: true,
+        isOwner: data.role === 'OWNER' || data.role === 'ADMIN',
+        role: data.role || 'ADMIN',
+        permissions: ['*'],
+        staffName: data.name,
+      };
+    }
+  } catch {
+    // continue to check staff_accounts
+  }
+
+  if (lowerEmail) {
+    try {
+      const staffSnap = await getDoc(doc(db, 'staff_accounts', lowerEmail));
+      if (staffSnap.exists()) {
+        const staff = staffSnap.data() as Omit<StaffAccount, 'id'>;
+        if (staff.active) {
+          return {
+            allowed: true,
+            isOwner: false,
+            role: staff.role || 'STAFF',
+            permissions: Array.isArray(staff.permissions) ? staff.permissions : [],
+            staffName: staff.name,
+          };
+        }
+      }
+    } catch {
+      // not a staff member
+    }
+  }
+
+  return { allowed: false, isOwner: false, role: null, permissions: [] };
+}
+
+export async function checkIsAdminRecord(uid: string, email: string | null | undefined): Promise<boolean> {
+  const access = await getCurrentStaffAccess(uid, email);
+  return access.allowed;
 }
 
 export async function seedCatalogToFirestore(): Promise<void> {
@@ -582,6 +762,205 @@ export async function fetchAllOrdersAdmin(): Promise<OrderRecord[]> {
     return orders.sort((a, b) => (toDateObj(b.createdAt)?.getTime() || 0) - (toDateObj(a.createdAt)?.getTime() || 0));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'orders');
+  }
+}
+
+export function subscribeToAllOrdersAdmin(
+  onUpdate: (orders: OrderRecord[], addedOrders: OrderRecord[], isInitial: boolean) => void,
+  onError?: (err: unknown) => void,
+): Unsubscribe {
+  let isInitial = true;
+  const q = query(collection(db, 'orders'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const orders = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<OrderRecord, 'id'>) }))
+        .sort((a, b) => (toDateObj(b.createdAt)?.getTime() || 0) - (toDateObj(a.createdAt)?.getTime() || 0));
+
+      const addedOrders: OrderRecord[] = [];
+      if (!isInitial) {
+        for (const change of snap.docChanges()) {
+          if (change.type === 'added') {
+            addedOrders.push({
+              id: change.doc.id,
+              ...(change.doc.data() as Omit<OrderRecord, 'id'>),
+            });
+          }
+        }
+      }
+      onUpdate(orders, addedOrders, isInitial);
+      isInitial = false;
+    },
+    (err) => {
+      if (onError) onError(err);
+      else console.error('Admin orders listener error:', err);
+    },
+  );
+}
+
+export async function fetchProofHistory(orderId: string): Promise<ProofHistoryEntry[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'orders', orderId, 'proof_history'), limit(50)),
+    );
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<ProofHistoryEntry, 'id'>) }))
+      .sort((a, b) => (toDateObj(b.createdAt)?.getTime() || 0) - (toDateObj(a.createdAt)?.getTime() || 0));
+  } catch (err) {
+    console.warn('Unable to load proof history:', err);
+    return [];
+  }
+}
+
+export async function uploadOrderDraftAdmin(params: {
+  orderId: string;
+  orderCode: string;
+  orderUserId?: string;
+  draftFile: UploadedFileMeta;
+  layoutAdminNote?: string;
+  actorName?: string;
+  prevVersion?: number;
+}): Promise<number> {
+  const noteText = (params.layoutAdminNote || '').trim().slice(0, 400);
+  const nextVersion = Math.max(1, Number(params.prevVersion || 0) + 1);
+  const notification = `Digital proof v${nextVersion} is ready for review! Please preview, approve, or request revisions in My Orders before printing.`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'orders', params.orderId), {
+      draftUrl: params.draftFile.fileUrl.slice(0, 500),
+      draftFileName: params.draftFile.fileName.slice(0, 200),
+      draftMimeType: params.draftFile.mimeType.slice(0, 120),
+      draftUploadedAt: serverTimestamp(),
+      proofVersion: nextVersion,
+      layoutApprovalStatus: 'PENDING_APPROVAL' as LayoutApprovalStatus,
+      layoutAdminNote: noteText,
+      layoutRevisionNote: '',
+      customerNotification: notification,
+      orderStatus: 'DESIGNING',
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'order_tracking', params.orderCode), {
+      status: 'DESIGNING',
+      customerNotification: notification,
+      updatedAt: serverTimestamp(),
+    });
+    const historyRef = doc(collection(db, 'orders', params.orderId, 'proof_history'));
+    batch.set(historyRef, {
+      orderId: params.orderId,
+      userId: params.orderUserId || 'admin',
+      action: 'DRAFT_UPLOADED',
+      actorRole: 'ADMIN',
+      actorName: (params.actorName || "JM's Studio").slice(0, 160),
+      note: noteText,
+      draftUrl: params.draftFile.fileUrl.slice(0, 500),
+      draftFileName: params.draftFile.fileName.slice(0, 200),
+      version: nextVersion,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return nextVersion;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `orders/${params.orderId}`);
+  }
+}
+
+export async function applyCustomOrderPricingAdmin(params: {
+  orderId: string;
+  orderCode: string;
+  customTotal: number;
+  reason: string;
+  adminEmail: string;
+}): Promise<void> {
+  const safeTotal = Math.max(0, Number(params.customTotal || 0));
+  const cleanReason = params.reason.trim().slice(0, 300);
+  const notification = `Custom price confirmed at ₱${safeTotal.toFixed(2)}${cleanReason ? ` (${cleanReason})` : ''}. You may now proceed with payment.`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'orders', params.orderId), {
+      customPriceOverride: safeTotal,
+      customPriceReason: cleanReason,
+      customPriceAdjustedBy: params.adminEmail.slice(0, 160),
+      customPriceAdjustedAt: serverTimestamp(),
+      totalAmount: safeTotal,
+      customerNotification: notification.slice(0, 400),
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'order_tracking', params.orderCode), {
+      totalAmount: safeTotal,
+      customerNotification: notification.slice(0, 400),
+      updatedAt: serverTimestamp(),
+    });
+    const pQuery = query(
+      collection(db, 'payments'),
+      where('orderCode', '==', params.orderCode),
+      limit(5),
+    );
+    const pSnap = await getDocs(pQuery);
+    pSnap.docs.forEach((pDoc) => {
+      batch.update(pDoc.ref, {
+        amount: safeTotal,
+        adminNote: cleanReason || 'Custom price quote applied.',
+        updatedAt: serverTimestamp(),
+      });
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `orders/${params.orderId}`);
+  }
+}
+
+export async function updateConfirmedPickupDateAdmin(params: {
+  orderId: string;
+  confirmedPickupDate: string;
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'orders', params.orderId), {
+      confirmedPickupDate: params.confirmedPickupDate.trim().slice(0, 32),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `orders/${params.orderId}`);
+  }
+}
+
+export async function respondToLayoutDraft(params: {
+  orderId: string;
+  decision: 'APPROVED' | 'CHANGES_REQUESTED';
+  revisionNote?: string;
+  userId?: string;
+  actorName?: string;
+  version?: number;
+  draftUrl?: string;
+  draftFileName?: string;
+}): Promise<void> {
+  try {
+    const batch = writeBatch(db);
+    const cleanNote = params.decision === 'CHANGES_REQUESTED' ? (params.revisionNote || '').trim().slice(0, 600) : '';
+    batch.update(doc(db, 'orders', params.orderId), {
+      layoutApprovalStatus: params.decision,
+      layoutRevisionNote: cleanNote,
+      layoutRespondedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    if (params.userId) {
+      const historyRef = doc(collection(db, 'orders', params.orderId, 'proof_history'));
+      batch.set(historyRef, {
+        orderId: params.orderId,
+        userId: params.userId,
+        action: params.decision,
+        actorRole: 'CUSTOMER',
+        actorName: (params.actorName || 'Customer').slice(0, 160),
+        note: cleanNote,
+        ...(params.draftUrl ? { draftUrl: params.draftUrl.slice(0, 500) } : {}),
+        ...(params.draftFileName ? { draftFileName: params.draftFileName.slice(0, 200) } : {}),
+        version: Math.max(1, Number(params.version || 1)),
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `orders/${params.orderId}`);
   }
 }
 
@@ -732,6 +1111,7 @@ export async function updateOrderStatusAdmin(params: {
   totalAmount?: number;
   deliveryFeeConfirmed?: boolean;
   customerNotification?: string;
+  confirmedPickupDate?: string;
 }): Promise<void> {
   try {
     const batch = writeBatch(db);
@@ -755,6 +1135,9 @@ export async function updateOrderStatusAdmin(params: {
     }
     if (typeof params.deliveryFeeConfirmed === 'boolean') {
       orderUpdates.deliveryFeeConfirmed = params.deliveryFeeConfirmed;
+    }
+    if (typeof params.confirmedPickupDate === 'string') {
+      orderUpdates.confirmedPickupDate = params.confirmedPickupDate.trim().slice(0, 32);
     }
     if (typeof params.customerNotification === 'string' && params.customerNotification.trim()) {
       const cleanNote = params.customerNotification.trim().slice(0, 400);
@@ -825,6 +1208,11 @@ export async function saveProductAdmin(product: Omit<Product, 'id'> & { id?: str
         .filter(Boolean)
     : [];
 
+  const sanitizeStrList = (arr?: string[]) =>
+    Array.isArray(arr)
+      ? arr.slice(0, 20).map((s) => String(s || '').trim().slice(0, 60)).filter(Boolean)
+      : [];
+
   const payloadBase = {
     name: product.name.trim().slice(0, 120),
     slug: cleanSlug.slice(0, 120),
@@ -839,6 +1227,13 @@ export async function saveProductAdmin(product: Omit<Product, 'id'> & { id?: str
     importantNote: (product.importantNote || '').trim().slice(0, 400),
     priceOptions: cleanPriceOptions,
     sizeGuide: cleanSizeGuide,
+    minOrderQty: Math.max(1, Math.min(100000, Math.floor(Number(product.minOrderQty || 1)))),
+    paperTypes: sanitizeStrList(product.paperTypes),
+    materials: sanitizeStrList(product.materials),
+    sizes: sanitizeStrList(product.sizes),
+    thicknessOptions: sanitizeStrList(product.thicknessOptions),
+    finishingOptions: sanitizeStrList(product.finishingOptions),
+    colorOptions: sanitizeStrList(product.colorOptions),
     popular: Boolean(product.popular),
     active: Boolean(product.active),
   };
@@ -951,6 +1346,27 @@ export async function saveBusinessSettingsAdmin(settings: BusinessSettings): Pro
       meetupEnabled: settings.meetupEnabled !== false,
       jntEnabled: settings.jntEnabled !== false,
       freeDeliveryThreshold: Number(settings.freeDeliveryThreshold || 0),
+      designFeeEnabled: settings.designFeeEnabled !== false,
+      designFeeAmount: Math.max(0, Number(settings.designFeeAmount ?? 150)),
+      designFeeLabel: (settings.designFeeLabel || "Custom layout & graphic design by JM's Studio")
+        .trim()
+        .slice(0, 200),
+      rushOrderEnabled: settings.rushOrderEnabled !== false,
+      rushOrderFee: Math.max(0, Number(settings.rushOrderFee ?? 100)),
+      rushOrderNote: (settings.rushOrderNote || 'Priority same-day / next-in-line processing')
+        .trim()
+        .slice(0, 200),
+      bulkDiscountEnabled: settings.bulkDiscountEnabled !== false,
+      bulkDiscountTiers: Array.isArray(settings.bulkDiscountTiers)
+        ? settings.bulkDiscountTiers
+            .slice(0, 10)
+            .filter((t) => Number(t.minQty) > 0 && Number(t.discountPercent) > 0)
+            .map((t) => ({
+              minQty: Math.max(1, Math.floor(Number(t.minQty))),
+              discountPercent: Math.min(80, Math.max(1, Number(t.discountPercent))),
+            }))
+            .sort((a, b) => a.minQty - b.minQty)
+        : [],
       gcashEnabled: Boolean(settings.gcashEnabled),
       gcashNumber: (settings.gcashNumber || '09554251199').trim().slice(0, 40),
       gcashAccountName: (settings.gcashAccountName || 'E*****E C.').trim().slice(0, 120),
@@ -983,5 +1399,127 @@ export async function saveBusinessSettingsAdmin(settings: BusinessSettings): Pro
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'business_settings/public');
+  }
+}
+
+// Inventory Management CRUD
+export async function fetchInventoryItemsAdmin(): Promise<InventoryItem[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'inventory'), limit(200)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryItem, 'id'>) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'inventory');
+  }
+}
+
+export async function saveInventoryItemAdmin(
+  item: Omit<InventoryItem, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
+): Promise<string> {
+  const hasId = Boolean(item.id && item.id.trim());
+  const ref = hasId ? doc(db, 'inventory', item.id!.trim()) : doc(collection(db, 'inventory'));
+  const base = {
+    name: item.name.trim().slice(0, 120),
+    category: item.category,
+    sku: (item.sku || '').trim().slice(0, 60),
+    unit: (item.unit.trim() || 'pcs').slice(0, 40),
+    quantity: Math.max(0, Number(item.quantity || 0)),
+    lowStockThreshold: Math.max(0, Number(item.lowStockThreshold || 0)),
+    unitCost: Math.max(0, Number(item.unitCost || 0)),
+    supplier: (item.supplier || '').trim().slice(0, 120),
+    notes: (item.notes || '').trim().slice(0, 300),
+  };
+  try {
+    if (hasId) {
+      await updateDoc(ref, { ...base, updatedAt: serverTimestamp() });
+    } else {
+      await setDoc(ref, { ...base, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+    }
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `inventory/${ref.id}`);
+  }
+}
+
+export async function adjustInventoryQuantityAdmin(itemId: string, nextQuantity: number): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'inventory', itemId), {
+      quantity: Math.max(0, Number(nextQuantity || 0)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `inventory/${itemId}`);
+  }
+}
+
+export async function deleteInventoryItemAdmin(itemId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'inventory', itemId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `inventory/${itemId}`);
+  }
+}
+
+// Employee / Staff Account RBAC CRUD
+export async function fetchStaffAccountsAdmin(): Promise<StaffAccount[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'staff_accounts'), limit(100)));
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<StaffAccount, 'id'>) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'staff_accounts');
+  }
+}
+
+export async function saveStaffAccountAdmin(params: {
+  email: string;
+  name: string;
+  role: 'ADMIN' | 'STAFF';
+  permissions: string[];
+  active: boolean;
+  notes?: string;
+  createdBy?: string;
+}): Promise<string> {
+  const emailKey = params.email.trim().toLowerCase().slice(0, 160);
+  const ref = doc(db, 'staff_accounts', emailKey);
+  const cleanPerms = Array.from(new Set(params.permissions.map((p) => p.trim()).filter(Boolean))).slice(0, 20);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        name: params.name.trim().slice(0, 120),
+        role: params.role,
+        permissions: cleanPerms,
+        active: Boolean(params.active),
+        notes: (params.notes || '').trim().slice(0, 300),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        email: emailKey,
+        name: params.name.trim().slice(0, 120),
+        role: params.role,
+        permissions: cleanPerms,
+        active: Boolean(params.active),
+        notes: (params.notes || '').trim().slice(0, 300),
+        ...(params.createdBy ? { createdBy: params.createdBy.trim().slice(0, 160) } : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return emailKey;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `staff_accounts/${emailKey}`);
+  }
+}
+
+export async function deleteStaffAccountAdmin(staffEmail: string): Promise<void> {
+  const key = staffEmail.trim().toLowerCase();
+  try {
+    await deleteDoc(doc(db, 'staff_accounts', key));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `staff_accounts/${key}`);
   }
 }

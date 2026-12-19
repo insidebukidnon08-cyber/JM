@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { BUSINESS_LOGO_URL, PHOTO_SIZE_GUIDE, PRICELIST_PDF_URL } from '../data/seedCatalog';
 import { formatPhp } from '../lib/firestoreStore';
+import { AboutUsSection } from './AboutUsSection';
 import type { BusinessSettings, Category, Product, PublicPromoBannerInfo } from '../types';
 
 interface StorefrontViewProps {
@@ -38,7 +39,6 @@ interface StorefrontViewProps {
   onSelectProduct: (product: Product) => void;
   onQuickAddToCart?: (product: Product) => void;
   onOpenCheckout?: () => void;
-  onGoToTrack: () => void;
 }
 
 const TESTIMONIALS = [
@@ -82,7 +82,6 @@ export function StorefrontView({
   onToggleFavorite,
   onSelectProduct,
   onOpenCheckout,
-  onGoToTrack,
 }: StorefrontViewProps) {
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -113,70 +112,107 @@ export function StorefrontView({
       {/* 1. Hero & Airbnb-Inspired Pill Search + Category Tiles */}
       <section className="relative overflow-hidden bg-linear-to-b from-[#FCE4EC]/75 via-[#FFF9FC] to-[#FFF9FC] pt-8 pb-10 sm:pt-12 sm:pb-14">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
-          {/* Welcome Header + Floating Pill Search Bar */}
-          <div className="max-w-3xl mx-auto text-center space-y-5 flex flex-col items-center">
-            <div className="inline-flex items-center gap-3 px-4 py-2 rounded-full bg-white shadow-xs border border-[#FCE4EC]">
-              <img
-                src={settings.logoUrl || BUSINESS_LOGO_URL}
-                alt={settings.businessName}
-                referrerPolicy="no-referrer"
-                className="w-7 h-7 rounded-full object-cover border border-[#F8A8C5]"
-              />
-              <span className="text-xs font-medium text-[#29232A]">
-                {settings.businessName}
-              </span>
-            </div>
-
-            <h1 className="font-semibold text-[#29232A] tracking-tight leading-[1.1] text-3xl sm:text-5xl text-balance">
-              Custom Print &amp; Design Studio, Made Effortless.
-            </h1>
-
-            <p className="text-sm sm:text-base text-[#89818A] leading-relaxed max-w-2xl">
-              {settings.tagline ||
-                'Order custom tarpaulins, calling cards, invitations, stickers, t-shirts, and crisp documents online. Upload your layout and pay seamlessly via GCash.'}
-            </p>
-
-            {/* Airbnb-Inspired Pill Search Bar */}
-            <div className="w-full max-w-xl bg-white rounded-full p-2 pl-5 shadow-[0_12px_34px_-10px_rgba(244,63,120,0.22)] border border-[#FCE4EC] flex items-center gap-3 text-left">
-              <Search className="w-5 h-5 text-[#29232A] shrink-0" />
-              <div className="flex-1 min-w-0">
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="What would you like to print today?"
-                  className="w-full text-sm font-medium text-[#29232A] placeholder:text-[#89818A] bg-transparent focus:outline-none"
-                />
-                <p className="text-[11px] text-[#89818A] truncate hidden sm:block">
-                  Tarpaulins · Invitations · Stickers · Documents · T-Shirts
+          {/* Hero Showcase: Flanking Bold Glowing Cursive Callouts + Centered Owner Portrait */}
+          <div className="flex flex-col items-center space-y-6 sm:space-y-7">
+            <div className="w-full grid grid-cols-2 sm:grid-cols-[1fr_auto_1fr] items-center gap-x-4 gap-y-2 sm:gap-x-8 lg:gap-x-12">
+              {/* Left Side: Bold Glowing Cursive — Young Business Owner */}
+              <div className="order-2 sm:order-1 flex flex-col items-center sm:items-end justify-center text-center sm:text-right px-1">
+                <p className="hero-cursive-glow text-2xl sm:text-4xl md:text-[42px] lg:text-5xl xl:text-[56px] leading-[1.12] tracking-normal select-none">
+                  Young
+                  <br />
+                  Business Owner
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={scrollToServices}
-                aria-label="Browse services"
-                className="w-11 h-11 rounded-full pink-btn-primary flex items-center justify-center shrink-0"
-              >
-                <ArrowRight className="w-5 h-5 text-white" />
-              </button>
+
+              {/* Center: Owner Cutout Portrait with Santa Hat (mask wrapper prevents bounding-box halo) */}
+              <div className="order-1 sm:order-2 col-span-2 sm:col-span-1 relative flex justify-center items-end pt-1">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-2 w-56 h-56 sm:w-64 sm:h-64 lg:w-72 lg:h-72 rounded-full bg-radial from-[#F8A8C5]/40 via-[#FCE4EC]/20 to-transparent blur-2xl"
+                />
+                <div className="relative z-10 [mask-image:linear-gradient(to_bottom,black_88%,transparent_100%)]">
+                  <img
+                    src="/assets/owner_santa_straight.png"
+                    alt="Jay Matt E. Catalan - Owner of JM's Layout and Printing Services"
+                    referrerPolicy="no-referrer"
+                    className="h-[260px] sm:h-[310px] lg:h-[350px] xl:h-[380px] w-auto max-w-full object-contain object-bottom select-none"
+                  />
+                </div>
+              </div>
+
+              {/* Right Side: Bold Glowing Cursive — 2 Years of Service */}
+              <div className="order-3 sm:order-3 flex flex-col items-center sm:items-start justify-center text-center sm:text-left px-1">
+                <p className="hero-cursive-glow text-2xl sm:text-4xl md:text-[42px] lg:text-5xl xl:text-[56px] leading-[1.12] tracking-normal select-none">
+                  2 Years
+                  <br />
+                  of Service
+                </p>
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-              <button
-                type="button"
-                onClick={scrollToServices}
-                className="pink-btn-primary inline-flex items-center gap-2 px-6 py-3 rounded-full text-sm font-medium whitespace-nowrap"
-              >
-                <span>Shop Now</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={onGoToTrack}
-                className="px-6 py-3 rounded-full bg-white border border-[#F8A8C5] text-[#29232A] hover:bg-[#FCE4EC]/60 text-sm font-medium transition-colors whitespace-nowrap"
-              >
-                Track My Order
-              </button>
+            {/* Centered Owner Badge, Headline, Search Pill & CTA */}
+            <div className="max-w-3xl mx-auto text-center space-y-5 flex flex-col items-center">
+              <div className="inline-flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 px-3.5 py-2 sm:px-4 sm:py-2 rounded-full bg-white/85 backdrop-blur-md shadow-[0_8px_24px_-8px_rgba(244,63,120,0.18)] border border-[#FCE4EC] max-w-full">
+                <img
+                  src={settings.logoUrl || BUSINESS_LOGO_URL}
+                  alt={settings.businessName}
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-full object-cover border border-[#F8A8C5] shadow-xs shrink-0"
+                />
+                <span className="text-[11px] sm:text-xs font-semibold tracking-wide text-[#29232A] text-center leading-snug">
+                  JM&apos;S LAYOUT AND PRINTING SERVICES{' '}
+                  <span className="text-[#F43F78] font-bold px-0.5">|</span>{' '}
+                  <span className="text-[#F43F78]">OWNER</span>{' '}
+                  <span className="text-[#F43F78] font-bold px-0.5">|</span>{' '}
+                  JAY MATT E. CATALAN{' '}
+                  <span className="text-[#F43F78] font-bold px-0.5">|</span>
+                </span>
+              </div>
+
+              <h1 className="font-semibold text-[#29232A] tracking-tight leading-[1.08] text-3xl sm:text-5xl text-balance">
+                Custom Print &amp; Design Studio, Made Effortless.
+              </h1>
+
+              <p className="text-sm sm:text-base text-[#89818A] leading-relaxed max-w-xl">
+                {settings.tagline ||
+                  'Order custom tarpaulins, calling cards, invitations, stickers, t-shirts, and crisp documents online. Upload your layout and pay seamlessly via GCash.'}
+              </p>
+
+              {/* Airbnb-Inspired Pill Search Bar */}
+              <div className="w-full max-w-xl bg-white rounded-full p-2 pl-5 shadow-[0_12px_34px_-10px_rgba(244,63,120,0.22)] border border-[#FCE4EC] flex items-center gap-3 text-left">
+                <Search className="w-5 h-5 text-[#29232A] shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="What would you like to print today?"
+                    className="w-full text-sm font-medium text-[#29232A] placeholder:text-[#89818A] bg-transparent focus:outline-none"
+                  />
+                  <p className="text-[11px] text-[#89818A] truncate hidden sm:block">
+                    Tarpaulins · Invitations · Stickers · Documents · T-Shirts
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={scrollToServices}
+                  aria-label="Browse services"
+                  className="w-11 h-11 rounded-full pink-btn-primary flex items-center justify-center shrink-0"
+                >
+                  <ArrowRight className="w-5 h-5 text-white" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={scrollToServices}
+                  className="pink-btn-primary inline-flex items-center gap-2 px-6 py-3 rounded-full text-sm font-medium whitespace-nowrap"
+                >
+                  <span>Shop Now</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           </div>
 
@@ -696,7 +732,10 @@ export function StorefrontView({
         )}
       </section>
 
-      {/* 5. Customer Testimonials */}
+      {/* 5. About Us & Founder's Story */}
+      <AboutUsSection settings={settings} />
+
+      {/* 6. Customer Testimonials */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
         <div className="mb-8">
           <p className="text-xs font-semibold text-[#F43F78] uppercase tracking-wider">

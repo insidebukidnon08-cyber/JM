@@ -21,7 +21,17 @@ export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const googleAuthProvider = new GoogleAuthProvider();
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
+export const signInWithGoogle = async () => {
+  try {
+    return await signInWithPopup(auth, googleAuthProvider);
+  } catch (err: unknown) {
+    const code = typeof err === 'object' && err !== null && 'code' in err ? (err as { code?: string }).code : '';
+    if (code === 'auth/cancelled-popup-request' || code === 'auth/popup-closed-by-user' || code === 'auth/popup-blocked') {
+      return await signInWithRedirect(auth, googleAuthProvider);
+    }
+    throw err;
+  }
+};
 export const signInWithGoogleRedirect = () => signInWithRedirect(auth, googleAuthProvider);
 export const logOut = () => signOut(auth);
 

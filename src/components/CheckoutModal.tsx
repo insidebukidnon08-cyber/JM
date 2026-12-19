@@ -15,19 +15,23 @@ import {
   MapPin,
   MessageCircle,
   Navigation,
+  Palette,
   Sparkles,
   Store,
   Truck,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { authFetch, signInWithGoogle } from '../lib/firebase';
 import {
   createPrintOrder,
+  fetchCustomerProfile,
   formatPhp,
   syncCustomerProfile,
 } from '../lib/firestoreStore';
+import { calculateBulkDiscount } from '../lib/pricing';
 import {
   DELIVERY_OPTION_LABELS,
   type BusinessSettings,
@@ -55,6 +59,16 @@ interface CheckoutModalProps {
     orderCode: string;
     paymentMethod: PaymentMethod;
     deliveryOption: DeliveryOption;
+    customerName: string;
+    subtotal: number;
+    designFee?: number;
+    rushFee?: number;
+    bulkDiscountAmount?: number;
+    bulkDiscountPercent?: number;
+    discountAmount: number;
+    deliveryFee: number;
+    totalAmount: number;
+    items: CartItem[];
   }) => void;
 }
 
@@ -72,8 +86,10 @@ export function CheckoutModal({
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState(user?.email || '');
   const [orderNotes, setOrderNotes] = useState('');
-  const [generalFile, setGeneralFile] = useState<UploadedFileMeta | null>(null);
+  const [generalFiles, setGeneralFiles] = useState<UploadedFileMeta[]>([]);
   const [uploadingDesign, setUploadingDesign] = useState(false);
+  const [customLayoutRequested, setCustomLayoutRequested] = useState(false);
+  const [rushOrderRequested, setRushOrderRequested] = useState(false);
 
   // Payment & Delivery State
   const [mainPayment, setMainPayment] = useState<MainPaymentChoice>('STORE_PICKUP');
@@ -106,12 +122,33 @@ export function CheckoutModal({
   }, [user, fullName, email]);
 
   useEffect(() => {
-    if (open) {
+    if (open && user) {
       setStep(1);
       setError('');
       setPromoError('');
+      setCustomLayoutRequested(false);
+      setRushOrderRequested(false);
+      setGeneralFiles([]);
+      fetchCustomerProfile(user.uid).then((profile) => {
+        if (profile) {
+          if (profile.fullName) setFullName(profile.fullName);
+          if (profile.email) setEmail(profile.email);
+          if (profile.phone) setPhone(profile.phone);
+          if (profile.address) setDeliveryAddress(profile.address);
+        } else {
+          if (user.displayName) setFullName(user.displayName);
+          if (user.email) setEmail(user.email);
+        }
+      }).catch(() => {});
+    } else if (open) {
+      setStep(1);
+      setError('');
+      setPromoError('');
+      setCustomLayoutRequested(false);
+      setRushOrderRequested(false);
+      setGeneralFiles([]);
     }
-  }, [open]);
+  }, [open, user]);
 
   useEffect(() => {
     return () => {
@@ -212,11 +249,26 @@ export function CheckoutModal({
   const fulfillmentType: FulfillmentType =
     activeDeliveryOption === 'STORE_PICKUP' ? 'PICKUP' : 'DELIVERY';
 
+  const totalQty = items.reduce((sum, item) => sum + item.quantity, 0);
   const subtotal = items.reduce((sum, item) => sum + item.product.basePrice * item.quantity, 0);
+  const designFeeAvailable = settings.designFeeEnabled !== false;
+  const designFeeUnit = Math.max(0, Number(settings.designFeeAmount ?? 150));
+  const designFee = designFeeAvailable && customLayoutRequested ? designFeeUnit : 0;
+  const rushOrderAvailable = settings.rushOrderEnabled !== false;
+  const rushFeeUnit = Math.max(0, Number(settings.rushOrderFee ?? 100));
+  const rushFee = rushOrderAvailable && rushOrderRequested ? rushFeeUnit : 0;
+  const bulkDiscount = calculateBulkDiscount(subtotal, totalQty, settings);
+  const bulkDiscountAmount = bulkDiscount.applied ? bulkDiscount.amount : 0;
+  const bulkDiscountPercent = bulkDiscount.applied ? bulkDiscount.percent : 0;
   const deliveryFee = getDeliveryFeeForOption(activeDeliveryOption);
   const discountAmount = appliedPromo?.valid ? Number(appliedPromo.discountAmount || 0) : 0;
-  const discountedSubtotal = Math.max(0, subtotal - discountAmount);
-  const totalAmount = Math.max(0, discountedSubtotal + deliveryFee);
+  const totalAmount = Math.max(
+    0,
+    subtotal + designFee + rushFee - bulkDiscountAmount - discountAmount + deliveryFee,
+  );
+  const moqViolations = items.filter(
+    (item) => item.quantity < Math.max(1, Number(item.product.minOrderQty || 1)),
+  );
 
   const resolvedPaymentMethod: PaymentMethod =
     mainPayment === 'STORE_PICKUP'
@@ -318,10 +370,29 @@ export function CheckoutModal({
     }
   };
 
-  const handleGeneralFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleGeneralFilesUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const selected = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (selected.length === 0) return;
     setError('');
+
+    const remainingSlots = Math.max(0, 10 - generalFiles.length);
+    if (remainingSlots <= 0) {
+      setError('You can attach up to 10 additional files per order.');
+      return;
+    }
+
+    const toUpload = selected.slice(0, remainingSlots);
+    const allowedExt = new Set(['jpg', 'jpeg', 'png', 'webp', 'pdf', 'svg', 'ai', 'psd', 'doc', 'docx']);
+    const invalid = toUpload.find((f) => {
+      const ext = f.name.split('.').pop()?.toLowerCase() || '';
+      return !allowedExt.has(ext);
+    });
+    if (invalid) {
+      setError(`Unsupported file type: ${invalid.name}. Please upload JPG, PNG, PDF, SVG, AI, PSD, or DOC files.`);
+      return;
+    }
+
     if (!user) {
       try {
         await signInWithGoogle();
@@ -331,19 +402,23 @@ export function CheckoutModal({
       }
     }
 
-    const formData = new FormData();
-    formData.append('file', file);
     setUploadingDesign(true);
     try {
-      const resp = await authFetch('/api/uploads/design', {
-        method: 'POST',
-        body: formData,
-      });
-      const json = await resp.json();
-      if (!resp.ok) throw new Error(json?.error || 'Upload failed');
-      setGeneralFile(json);
+      const uploaded: UploadedFileMeta[] = [];
+      for (const file of toUpload) {
+        const formData = new FormData();
+        formData.append('file', file);
+        const resp = await authFetch('/api/uploads/design', {
+          method: 'POST',
+          body: formData,
+        });
+        const json = await resp.json();
+        if (!resp.ok) throw new Error(json?.error || `Failed to upload ${file.name}`);
+        uploaded.push(json as UploadedFileMeta);
+      }
+      setGeneralFiles((prev) => [...prev, ...uploaded].slice(0, 10));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to upload design file.');
+      setError(err instanceof Error ? err.message : 'Failed to upload design file(s).');
     } finally {
       setUploadingDesign(false);
     }
@@ -401,6 +476,13 @@ export function CheckoutModal({
       setError('Please sign in with Google above to continue.');
       return;
     }
+    if (moqViolations.length > 0) {
+      const first = moqViolations[0];
+      setError(
+        `Minimum order quantity for "${first.product.name}" is ${Math.max(1, Number(first.product.minOrderQty || 1))}. Please update your cart.`,
+      );
+      return;
+    }
     if (!fullName.trim() || !phone.trim() || !email.trim()) {
       setError('Please enter your full name, active contact number, and email address.');
       return;
@@ -442,6 +524,13 @@ export function CheckoutModal({
       setError('Your cart is empty.');
       return;
     }
+    if (moqViolations.length > 0) {
+      const first = moqViolations[0];
+      setError(
+        `Minimum order quantity for "${first.product.name}" is ${Math.max(1, Number(first.product.minOrderQty || 1))}. Please update your cart.`,
+      );
+      return;
+    }
 
     setSubmitting(true);
     let promoRedemptionId = '';
@@ -455,8 +544,8 @@ export function CheckoutModal({
       });
 
       const itemsWithFallbackFile = items.map((item, idx) =>
-        idx === 0 && !item.uploadedFile && generalFile
-          ? { ...item, uploadedFile: generalFile }
+        idx === 0 && !item.uploadedFile && (!item.uploadedFiles || item.uploadedFiles.length === 0) && generalFiles.length > 0
+          ? { ...item, uploadedFile: generalFiles[0] }
           : item,
       );
 
@@ -485,7 +574,10 @@ export function CheckoutModal({
         }
         promoRedemptionId = String(redeemJson.redemptionId || '');
         serverDiscount = Number(redeemJson.discountAmount || 0);
-        serverFinalTotal = Number(redeemJson.finalTotal ?? totalAmount);
+        serverFinalTotal = Math.max(
+          0,
+          subtotal + designFee + rushFee - bulkDiscountAmount - serverDiscount + deliveryFee,
+        );
         appliedCode = String(redeemJson.promoCode || appliedPromo.promoCode);
       }
 
@@ -509,6 +601,12 @@ export function CheckoutModal({
         orderNotes: orderNotes.trim(),
         paymentMethod: effectivePaymentMethod,
         subtotal,
+        customLayoutRequested,
+        designFee,
+        rushOrderRequested,
+        rushFee,
+        bulkDiscountAmount,
+        bulkDiscountPercent,
         discountAmount: serverDiscount,
         promoCode: appliedCode || undefined,
         promoRedemptionId: promoRedemptionId || undefined,
@@ -517,6 +615,7 @@ export function CheckoutModal({
         deliveryFeeConfirmed: activeDeliveryOption !== 'JNT_EXPRESS',
         totalAmount: serverFinalTotal,
         items: itemsWithFallbackFile,
+        generalFiles,
         receiptFile: mainPayment === 'ONLINE' && serverFinalTotal > 0 ? receiptFile : null,
       });
 
@@ -525,6 +624,16 @@ export function CheckoutModal({
         orderCode,
         paymentMethod: effectivePaymentMethod,
         deliveryOption: activeDeliveryOption,
+        customerName: fullName.trim(),
+        subtotal,
+        designFee,
+        rushFee,
+        bulkDiscountAmount,
+        bulkDiscountPercent,
+        discountAmount: serverDiscount,
+        deliveryFee,
+        totalAmount: serverFinalTotal,
+        items: itemsWithFallbackFile,
       });
     } catch (err) {
       if (promoRedemptionId) {
@@ -681,40 +790,71 @@ export function CheckoutModal({
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-[#29232A] mb-1.5">
-                    Attach Additional Design or Document (Optional)
-                  </label>
-                  {generalFile ? (
-                    <div className="flex items-center justify-between p-3.5 rounded-2xl border border-[#F8A8C5] bg-[#FCE4EC]/40">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <FileCheck2 className="w-4 h-4 text-[#F43F78] shrink-0" />
-                        <span className="text-xs font-semibold text-[#29232A] truncate">
-                          {generalFile.fileName}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setGeneralFile(null)}
-                        className="text-xs text-[#F43F78] font-medium"
-                      >
-                        Remove
-                      </button>
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="block text-xs font-medium text-[#29232A]">
+                      Attach Additional Designs / Documents (JPG, PNG, PDF · up to 10)
+                    </label>
+                    <span className="text-[11px] text-[#89818A]">{generalFiles.length}/10 attached</span>
+                  </div>
+                  {generalFiles.length > 0 && (
+                    <div className="space-y-1.5">
+                      {generalFiles.map((file, idx) => (
+                        <div
+                          key={`${file.storedName || file.fileName}-${idx}`}
+                          className="flex items-center justify-between px-3.5 py-2.5 rounded-2xl border border-[#F8A8C5] bg-[#FCE4EC]/40"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <FileCheck2 className="w-4 h-4 text-[#F43F78] shrink-0" />
+                            <span className="text-xs font-semibold text-[#29232A] truncate">
+                              {file.fileName}
+                            </span>
+                            <span className="text-[10px] text-[#89818A] shrink-0">
+                              {(file.fileSize / 1024).toFixed(0)} KB
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setGeneralFiles((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="text-xs text-[#F43F78] font-medium shrink-0 ml-2"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
                     </div>
-                  ) : (
+                  )}
+                  {generalFiles.length < 10 && (
                     <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-white border border-[#F8A8C5] text-xs font-medium text-[#29232A] hover:bg-[#FCE4EC]/40 cursor-pointer">
                       <Upload className="w-3.5 h-3.5 text-[#F43F78]" />
-                      <span>{uploadingDesign ? 'Uploading...' : 'Upload Design / Document'}</span>
+                      <span>
+                        {uploadingDesign
+                          ? 'Uploading...'
+                          : generalFiles.length > 0
+                            ? 'Add More Files'
+                            : 'Upload Designs / Documents'}
+                      </span>
                       <input
                         type="file"
+                        multiple
                         disabled={uploadingDesign}
                         accept=".jpg,.jpeg,.png,.webp,.pdf,.svg,.ai,.psd,.doc,.docx"
-                        onChange={handleGeneralFileUpload}
+                        onChange={handleGeneralFilesUpload}
                         className="sr-only"
                       />
                     </label>
                   )}
                 </div>
+
+                {moqViolations.length > 0 && (
+                  <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-medium">
+                    Minimum order quantity not met for{' '}
+                    <strong>{moqViolations[0].product.name}</strong> (minimum{' '}
+                    {Math.max(1, Number(moqViolations[0].product.minOrderQty || 1))}). Please adjust your quantity in the cart.
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-medium text-[#29232A] mb-1.5">
@@ -833,6 +973,77 @@ export function CheckoutModal({
                     </>
                   )}
                 </div>
+
+                {/* Optional Add-On Services: Design Service & Rush Processing */}
+                {(designFeeAvailable || rushOrderAvailable) && (
+                  <div className="rounded-2xl bg-white border border-[#FCE4EC] p-4 space-y-2.5">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F43F78]">
+                      Optional Print Services
+                    </h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {designFeeAvailable && (
+                        <label
+                          className={`flex items-start gap-2.5 p-3 rounded-2xl border cursor-pointer transition-all ${
+                            customLayoutRequested
+                              ? 'border-[#F43F78] bg-[#FCE4EC]/45'
+                              : 'border-[#FCE4EC] bg-[#FFF9FC] hover:border-[#F8A8C5]'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={customLayoutRequested}
+                            onChange={(e) => setCustomLayoutRequested(e.target.checked)}
+                            className="mt-1 accent-[#F43F78]"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#29232A]">
+                                <Palette className="w-3.5 h-3.5 text-[#F43F78]" />
+                                Custom Layout
+                              </span>
+                              <span className="text-xs font-mono font-semibold text-[#F43F78] shrink-0">
+                                +{formatPhp(designFeeUnit)}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#89818A] mt-0.5">
+                              {settings.designFeeLabel || 'Includes designer draft & digital proof approval before printing.'}
+                            </p>
+                          </div>
+                        </label>
+                      )}
+                      {rushOrderAvailable && (
+                        <label
+                          className={`flex items-start gap-2.5 p-3 rounded-2xl border cursor-pointer transition-all ${
+                            rushOrderRequested
+                              ? 'border-amber-400 bg-amber-50/70'
+                              : 'border-[#FCE4EC] bg-[#FFF9FC] hover:border-[#F8A8C5]'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={rushOrderRequested}
+                            onChange={(e) => setRushOrderRequested(e.target.checked)}
+                            className="mt-1 accent-amber-600"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#29232A]">
+                                <Zap className="w-3.5 h-3.5 text-amber-600" />
+                                Rush Order
+                              </span>
+                              <span className="text-xs font-mono font-semibold text-amber-700 shrink-0">
+                                +{formatPhp(rushFeeUnit)}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#89818A] mt-0.5">
+                              {settings.rushOrderNote || 'Priority production queue for urgent pickup or delivery.'}
+                            </p>
+                          </div>
+                        </label>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <h3 className="text-sm font-semibold text-[#29232A]">
@@ -1392,10 +1603,17 @@ export function CheckoutModal({
                     {item.specifications && (
                       <p className="text-[11px] text-[#89818A]">Specs: {item.specifications}</p>
                     )}
-                    {item.uploadedFile && (
+                    {item.uploadedFiles && item.uploadedFiles.length > 0 ? (
                       <p className="text-[11px] text-[#F43F78] truncate">
-                        File: {item.uploadedFile.fileName}
+                        Files ({item.uploadedFiles.length}):{' '}
+                        {item.uploadedFiles.map((f) => f.fileName).join(', ')}
                       </p>
+                    ) : (
+                      item.uploadedFile && (
+                        <p className="text-[11px] text-[#F43F78] truncate">
+                          File: {item.uploadedFile.fileName}
+                        </p>
+                      )
                     )}
                   </div>
                 ))}
@@ -1423,11 +1641,44 @@ export function CheckoutModal({
                   </span>
                 </div>
                 <div className="flex justify-between text-[#89818A] pt-1">
-                  <span>Order Subtotal</span>
+                  <span>Order Subtotal ({totalQty} {totalQty === 1 ? 'pc' : 'pcs'})</span>
                   <span className="font-mono tabular-nums text-[#29232A]">
                     {formatPhp(subtotal)}
                   </span>
                 </div>
+                {designFee > 0 && (
+                  <div className="flex justify-between text-[#89818A]">
+                    <span>Design Service Fee</span>
+                    <span className="font-mono tabular-nums text-[#29232A]">
+                      +{formatPhp(designFee)}
+                    </span>
+                  </div>
+                )}
+                {rushFee > 0 && (
+                  <div className="flex justify-between text-amber-800 font-medium">
+                    <span>Rush Order Fee</span>
+                    <span className="font-mono tabular-nums">
+                      +{formatPhp(rushFee)}
+                    </span>
+                  </div>
+                )}
+                {bulkDiscountAmount > 0 && (
+                  <div className="flex justify-between text-emerald-700 font-medium">
+                    <span>Bulk Discount ({bulkDiscountPercent}% off)</span>
+                    <span className="font-mono tabular-nums">
+                      -{formatPhp(bulkDiscountAmount)}
+                    </span>
+                  </div>
+                )}
+                {!bulkDiscount.applied && bulkDiscount.nextTier && (
+                  <p className="text-[11px] text-[#89818A]">
+                    Add {bulkDiscount.nextTier.remainingQty} more item(s) to unlock{' '}
+                    <span className="font-semibold text-emerald-700">
+                      {bulkDiscount.nextTier.discountPercent}% bulk discount
+                    </span>
+                    .
+                  </p>
+                )}
                 {discountAmount > 0 && (
                   <div className="flex justify-between text-emerald-700 font-medium">
                     <span>

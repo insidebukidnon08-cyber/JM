@@ -1,28 +1,39 @@
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   BarChart3,
+  Bell,
+  Boxes,
+  Calendar,
   CheckCircle2,
   Copy,
   CreditCard,
   Download,
   ExternalLink,
+  FileImage,
   Gift,
+  History,
   LayoutDashboard,
+  ListOrdered,
   Lock,
   LogOut,
   Menu,
+  MessageSquareWarning,
   Package,
+  Palette,
   Plus,
   RefreshCw,
   Search,
   Settings,
+  ShieldAlert,
   ShoppingBag,
   Tag,
   Trash2,
   Upload,
+  UserCog,
   Users,
   X,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
@@ -36,8 +47,8 @@ import {
   type ParsedAuthError,
 } from '../lib/firebase';
 import {
+  applyCustomOrderPricingAdmin,
   approveOrderPaymentAdmin,
-  checkIsAdminRecord,
   confirmCodPaymentAdmin,
   deleteCategoryAdmin,
   deleteProductAdmin,
@@ -45,27 +56,44 @@ import {
   fetchAllOrdersAdmin,
   fetchAllPaymentsAdmin,
   fetchCategories,
+  fetchInventoryItemsAdmin,
   fetchOrderItems,
   fetchProducts,
+  fetchProofHistory,
+  fetchStaffAccountsAdmin,
   formatFirestoreDate,
   formatPhp,
+  getCurrentStaffAccess,
   rejectOrderPaymentAdmin,
   saveBusinessSettingsAdmin,
   saveCategoryAdmin,
   saveProductAdmin,
   seedCatalogToFirestore,
+  subscribeToAllOrdersAdmin,
   toDateObj,
   updateOrderStatusAdmin,
+  uploadOrderDraftAdmin,
+  type ResolvedAdminAccess,
 } from '../lib/firestoreStore';
+import {
+  DEFAULT_BULK_DISCOUNT_TIERS,
+  orderRequiresProofApproval,
+  parseCsvList,
+} from '../lib/pricing';
+import { ProductionQueueTab } from './ProductionQueueTab';
+import { InventoryTab } from './InventoryTab';
+import { StaffManagementTab } from './StaffManagementTab';
 import { BUSINESS_LOGO_URL, PHOTO_SIZE_GUIDE } from '../data/seedCatalog';
 import {
   DELIVERY_OPTION_LABELS,
   ORDER_STATUSES,
   PAYMENT_METHOD_LABELS,
   PAYMENT_STATUSES,
+  type BulkDiscountTier,
   type BusinessSettings,
   type Category,
   type CustomerProfile,
+  type InventoryItem,
   type OrderItemRecord,
   type OrderRecord,
   type OrderStatus,
@@ -75,18 +103,56 @@ import {
   type PromoRedemptionAdminRecord,
   type PromoStatsSummary,
   type PromotionAdminRecord,
+  type ProofHistoryEntry,
+  type StaffAccount,
 } from '../types';
 
 type AdminTab =
   | 'overview'
   | 'orders'
+  | 'queue'
   | 'products'
   | 'studio-rates'
   | 'payments'
   | 'promotions'
   | 'customers'
+  | 'inventory'
   | 'reports'
-  | 'settings';
+  | 'settings'
+  | 'staff';
+
+const LAST_SEEN_ORDER_TS_KEY = 'jms_admin_last_seen_order_ts';
+
+function playNewOrderChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.setValueAtTime(880, ctx.currentTime + 0.11);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.36);
+  } catch {
+    // Web Audio API may be blocked until user interaction
+  }
+}
+
+function formatPickupShort(raw?: string): string {
+  if (!raw || !raw.trim()) return '';
+  const iso = raw.length === 10 ? `${raw}T09:00` : raw;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return raw;
+  return raw.length > 10
+    ? d.toLocaleString('en-PH', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+    : d.toLocaleDateString('en-PH', { month: 'short', day: 'numeric' });
+}
 
 interface LedgerTransaction {
   txnRef: string;
@@ -132,6 +198,7 @@ export function AdminPortal({
 }: AdminPortalProps) {
   const [checkingRole, setCheckingRole] = useState(true);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [adminAccess, setAdminAccess] = useState<ResolvedAdminAccess | null>(null);
   const [passcodeRequired, setPasscodeRequired] = useState(false);
   const [passcodeVerified, setPasscodeVerified] = useState(false);
   const [passcodeInput, setPasscodeInput] = useState('');
@@ -156,19 +223,41 @@ export function AdminPortal({
   const [paymongoLive, setPaymongoLive] = useState(false);
   const [firestoreProductsCount, setFirestoreProductsCount] = useState<number>(0);
 
+  const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
+  const [staffAccounts, setStaffAccounts] = useState<StaffAccount[]>([]);
+
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('ALL');
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
   const [selectedOrderItems, setSelectedOrderItems] = useState<OrderItemRecord[]>([]);
+  const [selectedProofHistory, setSelectedProofHistory] = useState<ProofHistoryEntry[]>([]);
   const [editOrderStatus, setEditOrderStatus] = useState<OrderStatus>('PENDING');
   const [editPaymentStatus, setEditPaymentStatus] = useState<PaymentStatus>('UNPAID');
   const [editDeliveryFee, setEditDeliveryFee] = useState<number>(0);
   const [editNotificationNote, setEditNotificationNote] = useState<string>('');
+  const [editPickupDate, setEditPickupDate] = useState<string>('');
+  const [customPriceInput, setCustomPriceInput] = useState<string>('');
+  const [customPriceReason, setCustomPriceReason] = useState<string>('');
+  const [savingCustomPrice, setSavingCustomPrice] = useState(false);
+  const [uploadingDraft, setUploadingDraft] = useState(false);
+  const [draftAdminNote, setDraftAdminNote] = useState<string>('');
+  const [draftError, setDraftError] = useState<string>('');
+  const [unseenOrderIds, setUnseenOrderIds] = useState<string[]>([]);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [liveAlertOrder, setLiveAlertOrder] = useState<OrderRecord | null>(null);
   const [rejectReasonMap, setRejectReasonMap] = useState<Record<string, string>>({});
   const [processingPaymentId, setProcessingPaymentId] = useState<string | null>(null);
   const [savingOrder, setSavingOrder] = useState(false);
 
   const [editingProduct, setEditingProduct] = useState<Partial<Product> | null>(null);
+  const [specCsv, setSpecCsv] = useState({
+    paperTypes: '',
+    materials: '',
+    sizes: '',
+    thicknessOptions: '',
+    finishingOptions: '',
+    colorOptions: '',
+  });
   const [uploadingProdImg, setUploadingProdImg] = useState(false);
   const [savingProduct, setSavingProduct] = useState(false);
   const [newCatName, setNewCatName] = useState('');
@@ -195,6 +284,20 @@ export function AdminPortal({
   useEffect(() => {
     setSettingsForm(settings);
   }, [settings]);
+
+  useEffect(() => {
+    if (editingProduct) {
+      setSpecCsv({
+        paperTypes: (editingProduct.paperTypes || []).join(', '),
+        materials: (editingProduct.materials || []).join(', '),
+        sizes: (editingProduct.sizes || []).join(', '),
+        thicknessOptions: (editingProduct.thicknessOptions || []).join(', '),
+        finishingOptions: (editingProduct.finishingOptions || []).join(', '),
+        colorOptions: (editingProduct.colorOptions || []).join(', '),
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingProduct?.id, Boolean(editingProduct)]);
 
   useEffect(() => {
     consumeRedirectSignInResult().catch((err) => {
@@ -225,17 +328,33 @@ export function AdminPortal({
         }
 
         if (!user) {
-          if (active) setIsAdmin(false);
+          if (active) {
+            setIsAdmin(false);
+            setAdminAccess(null);
+          }
           return;
         }
-        const allowed = await checkIsAdminRecord(user.uid, user.email);
+        const access = await getCurrentStaffAccess(user.uid, user.email);
         if (active) {
-          setIsAdmin(allowed);
-          if (allowed) setSignInIssue(null);
+          setIsAdmin(access.allowed);
+          setAdminAccess(access);
+          if (access.allowed) {
+            setSignInIssue(null);
+            if (!access.permissions.includes('*') && access.permissions.length > 0) {
+              setActiveTab((curr) =>
+                access.permissions.includes(curr)
+                  ? curr
+                  : (access.permissions[0] as AdminTab),
+              );
+            }
+          }
         }
       } catch (err) {
         console.error('Admin check error:', err);
-        if (active) setIsAdmin(false);
+        if (active) {
+          setIsAdmin(false);
+          setAdminAccess(null);
+        }
       } finally {
         if (active) setCheckingRole(false);
       }
@@ -281,16 +400,36 @@ export function AdminPortal({
     }
   };
 
+  const reloadInventory = useCallback(async () => {
+    try {
+      const list = await fetchInventoryItemsAdmin();
+      setInventoryItems(list);
+    } catch {
+      // ignore if unavailable
+    }
+  }, []);
+
+  const reloadStaff = useCallback(async () => {
+    try {
+      const list = await fetchStaffAccountsAdmin();
+      setStaffAccounts(list);
+    } catch {
+      // ignore if unavailable
+    }
+  }, []);
+
   const loadAdminData = useCallback(async () => {
     if (!user || !isAdmin || (passcodeRequired && !passcodeVerified)) return;
     setLoadingData(true);
     try {
-      const [ordList, prodList, catList, payList, custList] = await Promise.all([
+      const [ordList, prodList, catList, payList, custList, invList, staffList] = await Promise.all([
         fetchAllOrdersAdmin(),
         fetchProducts(true),
         fetchCategories(true),
         fetchAllPaymentsAdmin(),
         fetchAllCustomersAdmin(),
+        fetchInventoryItemsAdmin().catch(() => [] as InventoryItem[]),
+        fetchStaffAccountsAdmin().catch(() => [] as StaffAccount[]),
       ]);
       setOrders(ordList);
       setProducts(prodList);
@@ -298,6 +437,8 @@ export function AdminPortal({
       setCategories(catList);
       setPayments(payList);
       setCustomers(custList);
+      setInventoryItems(invList);
+      setStaffAccounts(staffList);
 
       try {
         const ledgerResp = await authFetch('/api/admin/paymongo-ledger');
@@ -331,6 +472,78 @@ export function AdminPortal({
   useEffect(() => {
     loadAdminData();
   }, [loadAdminData]);
+
+  useEffect(() => {
+    if (!user || !isAdmin || (passcodeRequired && !passcodeVerified)) return;
+
+    const unsubscribe = subscribeToAllOrdersAdmin(
+      (liveOrders, addedOrders, isInitial) => {
+        setOrders(liveOrders);
+        if (isInitial) {
+          try {
+            const rawTs = localStorage.getItem(LAST_SEEN_ORDER_TS_KEY);
+            if (rawTs) {
+              const lastSeenTs = Number(rawTs);
+              if (Number.isFinite(lastSeenTs) && lastSeenTs > 0) {
+                const newerIds = liveOrders
+                  .filter((o) => {
+                    const t = toDateObj(o.createdAt)?.getTime() || 0;
+                    return t > lastSeenTs && o.orderStatus !== 'CANCELLED';
+                  })
+                  .map((o) => o.id);
+                if (newerIds.length > 0) {
+                  setUnseenOrderIds(newerIds);
+                }
+              }
+            } else {
+              localStorage.setItem(LAST_SEEN_ORDER_TS_KEY, String(Date.now()));
+            }
+          } catch {
+            // localStorage unavailable
+          }
+          return;
+        }
+
+        if (addedOrders.length > 0) {
+          setUnseenOrderIds((prev) => {
+            const next = new Set(prev);
+            for (const o of addedOrders) next.add(o.id);
+            return Array.from(next);
+          });
+          setLiveAlertOrder(addedOrders[0]);
+          playNewOrderChime();
+        }
+      },
+      (err) => {
+        console.error('Live admin order listener error:', err);
+      },
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [user, isAdmin, passcodeRequired, passcodeVerified]);
+
+  const markAllOrdersSeen = useCallback(() => {
+    setUnseenOrderIds([]);
+    setLiveAlertOrder(null);
+    setAlertsOpen(false);
+    try {
+      localStorage.setItem(LAST_SEEN_ORDER_TS_KEY, String(Date.now()));
+    } catch {
+      // localStorage unavailable
+    }
+  }, []);
+
+  const markOrderSeen = useCallback((orderId: string) => {
+    setUnseenOrderIds((prev) => prev.filter((id) => id !== orderId));
+    setLiveAlertOrder((prev) => (prev?.id === orderId ? null : prev));
+    try {
+      localStorage.setItem(LAST_SEEN_ORDER_TS_KEY, String(Date.now()));
+    } catch {
+      // localStorage unavailable
+    }
+  }, []);
 
   const handlePasscodeSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -429,24 +642,56 @@ export function AdminPortal({
   };
 
   const handleOpenOrder = async (order: OrderRecord) => {
+    markOrderSeen(order.id);
     setSelectedOrder(order);
     setEditOrderStatus(order.orderStatus);
     setEditPaymentStatus(order.paymentStatus);
     setEditDeliveryFee(Number(order.deliveryFee || 0));
     setEditNotificationNote(order.customerNotification || '');
+    setEditPickupDate(order.confirmedPickupDate || '');
+    setCustomPriceInput(String(order.customPriceOverride ?? order.totalAmount ?? ''));
+    setCustomPriceReason(order.customPriceReason || '');
+    setDraftAdminNote(order.layoutAdminNote || '');
+    setDraftError('');
     setSelectedOrderItems([]);
-    const items = await fetchOrderItems(order.id);
+    setSelectedProofHistory([]);
+    const [items, history] = await Promise.all([
+      fetchOrderItems(order.id),
+      fetchProofHistory(order.id),
+    ]);
     setSelectedOrderItems(items);
+    setSelectedProofHistory(history);
+  };
+
+  const computeOrderTotalWithFee = (order: OrderRecord, deliveryFeeVal: number): number => {
+    if (typeof order.customPriceOverride === 'number') {
+      return Math.max(0, order.customPriceOverride);
+    }
+    const base =
+      Number(order.subtotal || 0) +
+      Number(order.designFee || 0) +
+      Number(order.rushFee || 0) -
+      Number(order.bulkDiscountAmount || 0) -
+      Number(order.discountAmount || 0);
+    return Math.max(0, base) + Number(deliveryFeeVal || 0);
   };
 
   const handleSaveOrderStatus = async () => {
     if (!selectedOrder) return;
+    if (
+      (editOrderStatus === 'PRINTING' ||
+        editOrderStatus === 'READY FOR PICKUP' ||
+        editOrderStatus === 'OUT FOR DELIVERY') &&
+      orderRequiresProofApproval(selectedOrder)
+    ) {
+      setActionError(
+        `Cannot move ${selectedOrder.orderCode} to ${editOrderStatus} until the customer approves the final digital proof.`,
+      );
+      return;
+    }
     setSavingOrder(true);
-    const discountedSubtotal = Math.max(
-      0,
-      Number(selectedOrder.subtotal || 0) - Number(selectedOrder.discountAmount || 0),
-    );
-    const updatedTotal = discountedSubtotal + Number(editDeliveryFee || 0);
+    setActionError('');
+    const updatedTotal = computeOrderTotalWithFee(selectedOrder, editDeliveryFee);
     try {
       await updateOrderStatusAdmin({
         orderId: selectedOrder.id,
@@ -457,6 +702,7 @@ export function AdminPortal({
         totalAmount: updatedTotal,
         deliveryFeeConfirmed: true,
         customerNotification: editNotificationNote,
+        confirmedPickupDate: editPickupDate,
       });
       await loadAdminData();
       setSelectedOrder((prev) =>
@@ -469,12 +715,104 @@ export function AdminPortal({
               totalAmount: updatedTotal,
               deliveryFeeConfirmed: true,
               customerNotification: editNotificationNote,
+              confirmedPickupDate: editPickupDate.trim(),
             }
           : null,
       );
       setActionMsg(`Order ${selectedOrder.orderCode} updated.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to update order.');
     } finally {
       setSavingOrder(false);
+    }
+  };
+
+  const handleApplyCustomPrice = async () => {
+    if (!selectedOrder || !user) return;
+    const parsed = Number(customPriceInput);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      setActionError('Please enter a valid custom price amount (0 or higher).');
+      return;
+    }
+    setSavingCustomPrice(true);
+    setActionError('');
+    try {
+      await applyCustomOrderPricingAdmin({
+        orderId: selectedOrder.id,
+        orderCode: selectedOrder.orderCode,
+        customTotal: parsed,
+        reason: customPriceReason.trim(),
+        adminEmail: user.email || 'admin',
+      });
+      await loadAdminData();
+      setSelectedOrder((prev) =>
+        prev
+          ? {
+              ...prev,
+              customPriceOverride: parsed,
+              customPriceReason: customPriceReason.trim(),
+              customPriceAdjustedBy: user.email || 'admin',
+              totalAmount: parsed,
+            }
+          : null,
+      );
+      setActionMsg(`Custom price of ${formatPhp(parsed)} applied to ${selectedOrder.orderCode}.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to apply custom price.');
+    } finally {
+      setSavingCustomPrice(false);
+    }
+  };
+
+  const handleUploadDraft = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !selectedOrder) return;
+    setUploadingDraft(true);
+    setDraftError('');
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const resp = await authFetch('/api/uploads/design', {
+        method: 'POST',
+        body: formData,
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        throw new Error(json?.error || 'Draft upload failed.');
+      }
+      const nextVersion = await uploadOrderDraftAdmin({
+        orderId: selectedOrder.id,
+        orderCode: selectedOrder.orderCode,
+        orderUserId: selectedOrder.userId,
+        draftFile: json,
+        layoutAdminNote: draftAdminNote,
+        actorName: adminAccess?.staffName || user?.displayName || user?.email || "JM's Studio",
+        prevVersion: selectedOrder.proofVersion || 0,
+      });
+      const history = await fetchProofHistory(selectedOrder.id);
+      setSelectedProofHistory(history);
+      setSelectedOrder((prev) =>
+        prev
+          ? {
+              ...prev,
+              draftUrl: json.fileUrl,
+              draftFileName: json.fileName,
+              draftMimeType: json.mimeType,
+              proofVersion: nextVersion,
+              layoutApprovalStatus: 'PENDING_APPROVAL',
+              layoutAdminNote: draftAdminNote.trim(),
+              layoutRevisionNote: '',
+              orderStatus: 'DESIGNING',
+            }
+          : null,
+      );
+      setEditOrderStatus('DESIGNING');
+      setActionMsg(`Digital proof v${nextVersion} sent to ${selectedOrder.customerName} for approval (${selectedOrder.orderCode}).`);
+    } catch (err) {
+      setDraftError(err instanceof Error ? err.message : 'Failed to upload layout draft.');
+    } finally {
+      setUploadingDraft(false);
     }
   };
 
@@ -587,6 +925,13 @@ export function AdminPortal({
         importantNote: editingProduct.importantNote || '',
         priceOptions: editingProduct.priceOptions || [],
         sizeGuide: editingProduct.sizeGuide || [],
+        minOrderQty: Math.max(1, Math.floor(Number(editingProduct.minOrderQty || 1))),
+        paperTypes: parseCsvList(specCsv.paperTypes),
+        materials: parseCsvList(specCsv.materials),
+        sizes: parseCsvList(specCsv.sizes),
+        thicknessOptions: parseCsvList(specCsv.thicknessOptions),
+        finishingOptions: parseCsvList(specCsv.finishingOptions),
+        colorOptions: parseCsvList(specCsv.colorOptions),
         popular: Boolean(editingProduct.popular),
         active: editingProduct.active !== false,
       });
@@ -903,7 +1248,7 @@ export function AdminPortal({
                   The account <strong>{user.email}</strong> does not have administrator privileges.
                 </p>
                 <p className="text-[11px] text-red-700">
-                  Please sign in with the authorized administrator account (<strong>mjay63510@gmail.com</strong>).
+                  Please sign in with the owner account or an active employee Google account added in Staff Management.
                 </p>
               </div>
               {signInIssue && (
@@ -978,17 +1323,32 @@ export function AdminPortal({
     return matchesStatus && matchesQuery;
   });
 
-  const navTabs: { id: AdminTab; label: string; icon: typeof LayoutDashboard }[] = [
+  const activeQueueCount = orders.filter(
+    (o) => o.orderStatus !== 'COMPLETED' && o.orderStatus !== 'CANCELLED',
+  ).length;
+  const unseenOrders = orders.filter((o) => unseenOrderIds.includes(o.id));
+
+  const lowStockCount = inventoryItems.filter((i) => i.quantity <= i.lowStockThreshold).length;
+
+  const allNavTabs: { id: AdminTab; label: string; icon: typeof LayoutDashboard; badge?: number }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'orders', label: 'Orders', icon: ShoppingBag },
+    { id: 'orders', label: 'Orders', icon: ShoppingBag, badge: unseenOrders.length || undefined },
+    { id: 'queue', label: 'Production Queue', icon: ListOrdered, badge: activeQueueCount || undefined },
+    { id: 'inventory', label: 'Inventory & Supplies', icon: Boxes, badge: lowStockCount || undefined },
     { id: 'studio-rates', label: 'Official Studio Rates', icon: Tag },
     { id: 'payments', label: 'Payment & Delivery', icon: CreditCard },
     { id: 'promotions', label: 'Promotions', icon: Gift },
     { id: 'products', label: 'Products & Services', icon: Package },
     { id: 'customers', label: 'Customers', icon: Users },
     { id: 'reports', label: 'Sales Reports', icon: BarChart3 },
+    { id: 'staff', label: 'Employee Accounts', icon: UserCog },
     { id: 'settings', label: 'Website Settings', icon: Settings },
   ];
+
+  const perms = adminAccess?.permissions || [];
+  const canSeeTab = (tabId: AdminTab) =>
+    perms.includes('*') || perms.includes(tabId);
+  const navTabs = allNavTabs.filter((t) => canSeeTab(t.id));
 
   return (
     <div className="min-h-[calc(100vh-4rem)] bg-[#FFF9FC] flex">
@@ -996,10 +1356,19 @@ export function AdminPortal({
       <aside className="hidden lg:flex w-64 bg-white border-r border-[#FCE4EC] flex-col justify-between shrink-0">
         <div className="p-4 space-y-6">
           <div className="px-2 pt-1">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#F43F78]">
-              Admin Console
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#F43F78]">
+                Admin Console
+              </p>
+              {adminAccess?.role && (
+                <span className="px-2 py-0.5 rounded-full bg-[#FCE4EC] text-[#F43F78] text-[10px] font-bold">
+                  {adminAccess.role}
+                </span>
+              )}
+            </div>
+            <p className="text-sm font-semibold text-[#29232A] truncate mt-0.5">
+              {adminAccess?.staffName || user.email}
             </p>
-            <p className="text-sm font-semibold text-[#29232A] truncate mt-0.5">{user.email}</p>
           </div>
 
           <nav className="space-y-1.5">
@@ -1018,7 +1387,22 @@ export function AdminPortal({
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{tab.label}</span>
+                  <span className="truncate flex-1 text-left">{tab.label}</span>
+                  {tab.badge !== undefined && tab.badge > 0 && (
+                    <span
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full tabular-nums ${
+                        active
+                          ? 'bg-white/25 text-white'
+                          : tab.id === 'orders'
+                            ? 'bg-[#F43F78] text-white'
+                            : tab.id === 'inventory'
+                              ? 'bg-amber-500 text-white'
+                              : 'bg-[#FCE4EC] text-[#F43F78]'
+                      }`}
+                    >
+                      {tab.badge}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -1073,7 +1457,20 @@ export function AdminPortal({
                       }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
-                      <span>{tab.label}</span>
+                      <span className="flex-1 text-left">{tab.label}</span>
+                      {tab.badge !== undefined && tab.badge > 0 && (
+                        <span
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full tabular-nums ${
+                            activeTab === tab.id
+                              ? 'bg-white/25 text-white'
+                              : tab.id === 'orders'
+                                ? 'bg-[#F43F78] text-white'
+                                : 'bg-[#FCE4EC] text-[#F43F78]'
+                          }`}
+                        >
+                          {tab.badge}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -1121,6 +1518,76 @@ export function AdminPortal({
                 Sync Default 13 Services
               </button>
             )}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setAlertsOpen((o) => !o)}
+                className="relative inline-flex items-center justify-center w-9 h-9 rounded-full border border-[#FCE4EC] bg-white hover:border-[#F8A8C5] text-[#29232A] shrink-0"
+                aria-label="New order alerts"
+              >
+                <Bell className={`w-4 h-4 ${unseenOrders.length > 0 ? 'text-[#F43F78]' : 'text-[#89818A]'}`} />
+                {unseenOrders.length > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#F43F78] text-white text-[10px] font-bold flex items-center justify-center">
+                    {unseenOrders.length > 9 ? '9+' : unseenOrders.length}
+                  </span>
+                )}
+              </button>
+              {alertsOpen && (
+                <div className="absolute right-0 mt-2 w-80 bg-white border border-[#FCE4EC] rounded-2xl shadow-xl z-40 overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[#FCE4EC] flex items-center justify-between bg-[#FFF9FC]">
+                    <span className="text-xs font-semibold text-[#29232A]">
+                      New Order Alerts ({unseenOrders.length})
+                    </span>
+                    {unseenOrders.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={markAllOrdersSeen}
+                        className="text-[11px] font-semibold text-[#F43F78] hover:underline"
+                      >
+                        Mark all seen
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-72 overflow-y-auto divide-y divide-[#FCE4EC]/70">
+                    {unseenOrders.length === 0 ? (
+                      <div className="p-5 text-center text-xs text-[#89818A]">
+                        All caught up! New customer orders will appear here instantly.
+                      </div>
+                    ) : (
+                      unseenOrders.map((o) => (
+                        <button
+                          key={o.id}
+                          type="button"
+                          onClick={() => {
+                            setAlertsOpen(false);
+                            setActiveTab('orders');
+                            void handleOpenOrder(o);
+                          }}
+                          className="w-full text-left px-4 py-3 hover:bg-[#FCE4EC]/25 transition-colors space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-xs font-semibold text-[#F43F78]">
+                              {o.orderCode}
+                            </span>
+                            <span className="font-mono text-xs font-semibold text-[#29232A]">
+                              {formatPhp(o.totalAmount)}
+                            </span>
+                          </div>
+                          <p className="text-xs font-medium text-[#29232A] truncate">
+                            {o.customerName}
+                          </p>
+                          <p className="text-[11px] text-[#89818A]">
+                            {o.deliveryOption ? DELIVERY_OPTION_LABELS[o.deliveryOption] : o.fulfillmentType}
+                            {' · '}
+                            {formatFirestoreDate(o.createdAt)}
+                          </p>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
             <button
               type="button"
               onClick={loadAdminData}
@@ -1132,6 +1599,61 @@ export function AdminPortal({
             </button>
           </div>
         </div>
+
+        {liveAlertOrder && (
+          <div className="fixed bottom-5 right-5 z-50 max-w-sm w-[calc(100vw-2.5rem)] bg-white border-2 border-[#F43F78] rounded-2xl shadow-2xl p-4 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-full bg-[#FCE4EC] flex items-center justify-center shrink-0">
+                  <Bell className="w-4 h-4 text-[#F43F78]" />
+                </span>
+                <div>
+                  <p className="text-xs font-bold text-[#F43F78] uppercase tracking-wide">
+                    New Order Received
+                  </p>
+                  <p className="text-sm font-semibold text-[#29232A]">
+                    {liveAlertOrder.customerName}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLiveAlertOrder(null)}
+                className="p-1 rounded-full hover:bg-[#FCE4EC]/50 text-[#89818A]"
+                aria-label="Dismiss new order alert"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#89818A]">
+              Order <span className="font-mono font-semibold text-[#29232A]">{liveAlertOrder.orderCode}</span>
+              {' · '}
+              <span className="font-mono font-semibold text-[#29232A]">
+                {formatPhp(liveAlertOrder.totalAmount)}
+              </span>
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = liveAlertOrder;
+                  setActiveTab('orders');
+                  void handleOpenOrder(target);
+                }}
+                className="pink-btn-primary px-4 py-1.5 rounded-full text-xs font-semibold"
+              >
+                View Order
+              </button>
+              <button
+                type="button"
+                onClick={() => markOrderSeen(liveAlertOrder.id)}
+                className="px-3 py-1.5 rounded-full border border-[#FCE4EC] text-xs font-medium text-[#89818A] hover:text-[#29232A]"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
 
         {actionMsg && (
           <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-800 flex items-center justify-between">
@@ -1312,16 +1834,43 @@ export function AdminPortal({
                     {filteredOrders.map((order) => (
                       <tr key={order.id} className="hover:bg-[#FCE4EC]/20">
                         <td className="px-4 py-3 font-mono font-semibold text-[#29232A]">
-                          {order.orderCode}
+                          <p>{order.orderCode}</p>
+                          <div className="flex flex-wrap gap-1 mt-0.5 font-sans">
+                            {order.rushOrderRequested && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[9px] font-bold">
+                                <Zap className="w-2.5 h-2.5" />
+                                RUSH
+                              </span>
+                            )}
+                            {order.customLayoutRequested && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[#FCE4EC] text-[#F43F78] text-[9px] font-bold">
+                                <Palette className="w-2.5 h-2.5" />
+                                DESIGN
+                              </span>
+                            )}
+                            {typeof order.customPriceOverride === 'number' && (
+                              <span className="px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-800 text-[9px] font-bold">
+                                CUSTOM ₱
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-4 py-3">
                           <p className="font-semibold text-[#29232A]">{order.customerName}</p>
                           <p className="text-[#89818A]">{order.customerPhone}</p>
                         </td>
                         <td className="px-4 py-3 text-[#89818A]">
-                          {order.deliveryOption
-                            ? DELIVERY_OPTION_LABELS[order.deliveryOption]
-                            : order.fulfillmentType}
+                          <p>
+                            {order.deliveryOption
+                              ? DELIVERY_OPTION_LABELS[order.deliveryOption]
+                              : order.fulfillmentType}
+                          </p>
+                          {order.confirmedPickupDate && (
+                            <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#29232A]">
+                              <Calendar className="w-3 h-3 text-[#F43F78]" />
+                              <span>{formatPickupShort(order.confirmedPickupDate)}</span>
+                            </p>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           <span
@@ -1341,8 +1890,26 @@ export function AdminPortal({
                             {' '}· {PAYMENT_METHOD_LABELS[order.paymentMethod] || order.paymentMethod}
                           </span>
                         </td>
-                        <td className="px-4 py-3 font-semibold text-[#F43F78]">
-                          {order.orderStatus}
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-[#F43F78]">{order.orderStatus}</p>
+                          {order.layoutApprovalStatus === 'APPROVED' && (
+                            <p className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>Layout Approved</span>
+                            </p>
+                          )}
+                          {order.layoutApprovalStatus === 'CHANGES_REQUESTED' && (
+                            <p className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700">
+                              <MessageSquareWarning className="w-3 h-3" />
+                              <span>Changes Req.</span>
+                            </p>
+                          )}
+                          {order.layoutApprovalStatus === 'PENDING_APPROVAL' && (
+                            <p className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-semibold text-[#89818A]">
+                              <FileImage className="w-3 h-3 text-[#F43F78]" />
+                              <span>Draft Sent</span>
+                            </p>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold text-[#29232A]">
                           {formatPhp(order.totalAmount)}
@@ -1415,22 +1982,90 @@ export function AdminPortal({
                     </div>
                   </div>
 
-                  {(selectedOrder.promoCode || Number(selectedOrder.discountAmount || 0) > 0) && (
-                    <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 text-xs flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="font-semibold text-emerald-900">
-                          Promo Applied: {selectedOrder.promoCode || 'CHRISTMAS PROMO'}
-                        </p>
-                        <p className="text-emerald-800 mt-0.5">
-                          Customer confirmed Facebook Page follow:{' '}
-                          <strong>{selectedOrder.fbFollowConfirmed ? 'Yes' : 'No'}</strong>
-                        </p>
+                  {(selectedOrder.promoCode ||
+                    Number(selectedOrder.discountAmount || 0) > 0 ||
+                    Number(selectedOrder.designFee || 0) > 0 ||
+                    Number(selectedOrder.rushFee || 0) > 0 ||
+                    Number(selectedOrder.bulkDiscountAmount || 0) > 0) && (
+                    <div className="p-3.5 rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] text-xs space-y-1.5">
+                      <p className="font-semibold text-[#29232A]">Pricing Breakdown</p>
+                      <div className="flex justify-between text-[#89818A]">
+                        <span>Subtotal</span>
+                        <span className="font-mono text-[#29232A]">{formatPhp(selectedOrder.subtotal)}</span>
                       </div>
-                      <span className="font-mono font-bold text-emerald-700">
-                        -{formatPhp(Number(selectedOrder.discountAmount || 0))}
-                      </span>
+                      {Number(selectedOrder.designFee || 0) > 0 && (
+                        <div className="flex justify-between text-[#29232A]">
+                          <span>Design Service Fee</span>
+                          <span className="font-mono">+{formatPhp(Number(selectedOrder.designFee || 0))}</span>
+                        </div>
+                      )}
+                      {Number(selectedOrder.rushFee || 0) > 0 && (
+                        <div className="flex justify-between text-amber-800 font-medium">
+                          <span>Rush Order Fee</span>
+                          <span className="font-mono">+{formatPhp(Number(selectedOrder.rushFee || 0))}</span>
+                        </div>
+                      )}
+                      {Number(selectedOrder.bulkDiscountAmount || 0) > 0 && (
+                        <div className="flex justify-between text-emerald-700 font-medium">
+                          <span>Bulk Discount ({selectedOrder.bulkDiscountPercent || 0}%)</span>
+                          <span className="font-mono">-{formatPhp(Number(selectedOrder.bulkDiscountAmount || 0))}</span>
+                        </div>
+                      )}
+                      {Number(selectedOrder.discountAmount || 0) > 0 && (
+                        <div className="flex justify-between text-emerald-700 font-medium">
+                          <span>
+                            Promo: {selectedOrder.promoCode || 'CHRISTMAS PROMO'} (FB confirmed: {selectedOrder.fbFollowConfirmed ? 'Yes' : 'No'})
+                          </span>
+                          <span className="font-mono">-{formatPhp(Number(selectedOrder.discountAmount || 0))}</span>
+                        </div>
+                      )}
                     </div>
                   )}
+
+                  {/* Custom Pricing Override Card */}
+                  <div className="p-4 rounded-2xl bg-purple-50/55 border border-purple-200 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-semibold text-purple-900">
+                        Custom Pricing / Manual Quote Override
+                      </p>
+                      {typeof selectedOrder.customPriceOverride === 'number' && (
+                        <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 font-mono font-semibold text-[11px]">
+                          Active Quote: {formatPhp(selectedOrder.customPriceOverride)}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-purple-800">
+                      Set a manual total for special or custom print jobs before customer payment. Updates the order, tracking record, and payment amount together.
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={customPriceInput}
+                        onChange={(e) => setCustomPriceInput(e.target.value)}
+                        placeholder="Final PHP amount"
+                        className="rounded-xl border border-purple-200 bg-white px-3 py-2 font-mono text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={customPriceReason}
+                        onChange={(e) => setCustomPriceReason(e.target.value)}
+                        placeholder="Reason / quote note (e.g., complex layout)"
+                        className="sm:col-span-2 rounded-xl border border-purple-200 bg-white px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={savingCustomPrice}
+                        onClick={handleApplyCustomPrice}
+                        className="px-4 py-1.5 rounded-full bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold disabled:opacity-50"
+                      >
+                        {savingCustomPrice ? 'Applying Quote...' : 'Apply Custom Price'}
+                      </button>
+                    </div>
+                  </div>
 
                   {selectedOrder.receiptUrl && (
                     <div className="p-4 rounded-2xl bg-[#FFF9FC] border border-[#F8A8C5] space-y-2.5">
@@ -1495,16 +2130,33 @@ export function AdminPortal({
                             {item.specifications && (
                               <p className="text-[#89818A]">Specs: {item.specifications}</p>
                             )}
-                            {item.fileUrl && (
-                              <a
-                                href={item.fileUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-[#F43F78] font-medium hover:underline"
-                              >
-                                <span>Download: {item.fileName || 'Design File'}</span>
-                                <ExternalLink className="w-3 h-3" />
-                              </a>
+                            {item.files && item.files.length > 0 ? (
+                              <div className="flex flex-wrap gap-2">
+                                {item.files.map((f, idx) => (
+                                  <a
+                                    key={`${f.fileName}-${idx}`}
+                                    href={f.fileUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-[#F43F78] font-medium hover:underline"
+                                  >
+                                    <span>{f.fileName || `File ${idx + 1}`}</span>
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                ))}
+                              </div>
+                            ) : (
+                              item.fileUrl && (
+                                <a
+                                  href={item.fileUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[#F43F78] font-medium hover:underline"
+                                >
+                                  <span>Download: {item.fileName || 'Design File'}</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )
                             )}
                           </div>
                           <span className="font-mono font-semibold tabular-nums text-[#29232A] shrink-0">
@@ -1513,9 +2165,165 @@ export function AdminPortal({
                         </div>
                       ))}
                     </div>
+                    {selectedOrder.generalFiles && selectedOrder.generalFiles.length > 0 && (
+                      <div className="p-3 rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] text-xs space-y-1.5">
+                        <p className="font-semibold text-[#29232A]">
+                          Additional Order Files ({selectedOrder.generalFiles.length})
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {selectedOrder.generalFiles.map((f, idx) => (
+                            <a
+                              key={`${f.fileUrl || f.fileName}-${idx}`}
+                              href={f.fileUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white border border-[#FCE4EC] text-[#F43F78] font-medium hover:underline"
+                            >
+                              <span>{f.fileName}</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#FCE4EC]">
+                  <div className="p-4 rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <FileImage className="w-4 h-4 text-[#F43F78]" />
+                        <span className="text-xs font-semibold text-[#29232A]">
+                          Layout Draft &amp; Customer Approval
+                        </span>
+                      </div>
+                      {selectedOrder.layoutApprovalStatus === 'APPROVED' && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>Approved for Printing</span>
+                        </span>
+                      )}
+                      {selectedOrder.layoutApprovalStatus === 'CHANGES_REQUESTED' && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-900 border border-amber-200">
+                          <MessageSquareWarning className="w-3 h-3" />
+                          <span>Changes Requested</span>
+                        </span>
+                      )}
+                      {selectedOrder.layoutApprovalStatus === 'PENDING_APPROVAL' && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#FCE4EC] text-[#F43F78] border border-[#F8A8C5]">
+                          <span>Awaiting Customer Approval</span>
+                        </span>
+                      )}
+                    </div>
+
+                    {selectedOrder.layoutRevisionNote && (
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                        <p className="font-semibold">Customer Change Request:</p>
+                        <p className="mt-0.5">{selectedOrder.layoutRevisionNote}</p>
+                      </div>
+                    )}
+
+                    {selectedOrder.draftUrl && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-white p-3 rounded-xl border border-[#FCE4EC]">
+                        <div className="flex items-center gap-3 min-w-0">
+                          {selectedOrder.draftMimeType?.startsWith('image/') && (
+                            <img
+                              src={selectedOrder.draftUrl}
+                              alt="Layout draft proof"
+                              className="w-12 h-12 rounded-lg object-cover border border-[#FCE4EC] shrink-0"
+                            />
+                          )}
+                          <div className="min-w-0">
+                            <p className="font-medium text-[#29232A] truncate">
+                              {selectedOrder.draftFileName || 'Layout Draft'}
+                            </p>
+                            <p className="text-[11px] text-[#89818A]">
+                              Upload a new file below to send an updated draft.
+                            </p>
+                          </div>
+                        </div>
+                        <a
+                          href={selectedOrder.draftUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[#F43F78] font-semibold hover:underline shrink-0"
+                        >
+                          <span>Preview</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    )}
+
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={draftAdminNote}
+                        onChange={(e) => setDraftAdminNote(e.target.value)}
+                        placeholder="Optional designer note for customer..."
+                        className="flex-1 rounded-2xl border border-[#FCE4EC] bg-white px-3.5 py-2 text-xs"
+                      />
+                      <label className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full border border-[#F8A8C5] bg-white hover:bg-[#FCE4EC]/40 text-xs font-semibold text-[#F43F78] cursor-pointer shrink-0">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{uploadingDraft ? 'Uploading...' : selectedOrder.draftUrl ? 'Send Revised Draft' : 'Send Draft for Approval'}</span>
+                        <input
+                          type="file"
+                          accept=".jpg,.jpeg,.png,.webp,.pdf,.svg"
+                          disabled={uploadingDraft}
+                          onChange={handleUploadDraft}
+                          className="sr-only"
+                        />
+                      </label>
+                    </div>
+                    {draftError && (
+                      <p className="text-xs text-red-600 font-medium">{draftError}</p>
+                    )}
+
+                    {/* Immutable Proof Approval History */}
+                    {selectedProofHistory.length > 0 && (
+                      <div className="pt-2 border-t border-[#FCE4EC] space-y-1.5">
+                        <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#29232A]">
+                          <History className="w-3.5 h-3.5 text-[#F43F78]" />
+                          <span>Proof Approval History ({selectedProofHistory.length})</span>
+                        </p>
+                        <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                          {selectedProofHistory.map((entry) => (
+                            <div
+                              key={entry.id}
+                              className="flex items-start justify-between gap-2 text-[11px] bg-white px-3 py-2 rounded-xl border border-[#FCE4EC]"
+                            >
+                              <div>
+                                <p className="font-semibold text-[#29232A]">
+                                  v{entry.version} ·{' '}
+                                  {entry.action === 'APPROVED'
+                                    ? 'Approved'
+                                    : entry.action === 'CHANGES_REQUESTED'
+                                      ? 'Revision Requested'
+                                      : 'Draft Sent'}{' '}
+                                  <span className="font-normal text-[#89818A]">
+                                    by {entry.actorName} ({entry.actorRole})
+                                  </span>
+                                </p>
+                                {entry.note && <p className="text-[#29232A]">{entry.note}</p>}
+                              </div>
+                              <span className="text-[#89818A] shrink-0">
+                                {formatFirestoreDate(entry.createdAt)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {orderRequiresProofApproval(selectedOrder) && (
+                    <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-900 flex items-start gap-2">
+                      <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Print lock active:</strong> Customer final proof approval is required before this order can move to <strong>PRINTING</strong>, <strong>READY FOR PICKUP</strong>, or <strong>OUT FOR DELIVERY</strong>.
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-[#FCE4EC]">
                     <div>
                       <label className="block text-xs font-medium text-[#29232A] mb-1">
                         Order Status
@@ -1525,11 +2333,18 @@ export function AdminPortal({
                         onChange={(e) => setEditOrderStatus(e.target.value as OrderStatus)}
                         className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3 py-2 text-xs"
                       >
-                        {ORDER_STATUSES.map((st) => (
-                          <option key={st} value={st}>
-                            {st}
-                          </option>
-                        ))}
+                        {ORDER_STATUSES.map((st) => {
+                          const locked =
+                            orderRequiresProofApproval(selectedOrder) &&
+                            (st === 'PRINTING' ||
+                              st === 'READY FOR PICKUP' ||
+                              st === 'OUT FOR DELIVERY');
+                          return (
+                            <option key={st} value={st} disabled={locked}>
+                              {locked ? `${st} (Proof Locked)` : st}
+                            </option>
+                          );
+                        })}
                       </select>
                     </div>
                     <div>
@@ -1559,6 +2374,17 @@ export function AdminPortal({
                         value={editDeliveryFee}
                         onChange={(e) => setEditDeliveryFee(Number(e.target.value))}
                         className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3 py-2 text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#29232A] mb-1">
+                        Confirmed Pickup Date
+                      </label>
+                      <input
+                        type="datetime-local"
+                        value={editPickupDate}
+                        onChange={(e) => setEditPickupDate(e.target.value)}
+                        className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3 py-2 text-xs"
                       />
                     </div>
                   </div>
@@ -1612,11 +2438,7 @@ export function AdminPortal({
                         {savingOrder
                           ? 'Saving...'
                           : `Save Changes · Total ${formatPhp(
-                              Math.max(
-                                0,
-                                Number(selectedOrder.subtotal || 0) -
-                                  Number(selectedOrder.discountAmount || 0),
-                              ) + Number(editDeliveryFee || 0),
+                              computeOrderTotalWithFee(selectedOrder, editDeliveryFee),
                             )}`}
                       </button>
                     </div>
@@ -1625,6 +2447,40 @@ export function AdminPortal({
               </div>
             )}
           </div>
+        )}
+
+        {/* 2B. PRODUCTION QUEUE TAB */}
+        {activeTab === 'queue' && (
+          <ProductionQueueTab
+            orders={orders}
+            onManageOrder={(order) => {
+              setActiveTab('orders');
+              void handleOpenOrder(order);
+            }}
+            onActionMsg={setActionMsg}
+            onActionError={setActionError}
+          />
+        )}
+
+        {/* 2C. INVENTORY & SUPPLIES TAB */}
+        {activeTab === 'inventory' && (
+          <InventoryTab
+            items={inventoryItems}
+            onReload={reloadInventory}
+            onActionMsg={setActionMsg}
+            onActionError={setActionError}
+          />
+        )}
+
+        {/* 2D. EMPLOYEE ACCOUNTS & RBAC TAB */}
+        {activeTab === 'staff' && (
+          <StaffManagementTab
+            staff={staffAccounts}
+            currentAdminEmail={user.email || 'admin'}
+            onReload={reloadStaff}
+            onActionMsg={setActionMsg}
+            onActionError={setActionError}
+          />
         )}
 
         {/* 3. PRODUCTS & CATEGORIES MANAGEMENT TAB */}
@@ -3588,6 +4444,202 @@ export function AdminPortal({
               </label>
             </div>
 
+            {/* Design Fee, Rush Order Fee & Bulk Discounts Configuration */}
+            <div className="pt-4 border-t border-[#FCE4EC] space-y-5">
+              <div>
+                <h3 className="text-sm font-semibold text-[#29232A]">
+                  Design Service, Rush Orders &amp; Bulk Discounts
+                </h3>
+                <p className="text-xs text-[#89818A] mt-0.5">
+                  Configure automatic add-on fees and quantity-based bulk discounts applied at checkout.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {/* Design Service Fee */}
+                <div className="p-4 rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] space-y-3">
+                  <label className="flex items-center justify-between text-xs font-semibold text-[#29232A]">
+                    <span>Design Service Fee</span>
+                    <input
+                      type="checkbox"
+                      className="accent-[#F43F78]"
+                      checked={settingsForm.designFeeEnabled !== false}
+                      onChange={(e) =>
+                        setSettingsForm((s) => ({ ...s, designFeeEnabled: e.target.checked }))
+                      }
+                    />
+                  </label>
+                  <div>
+                    <label className="block text-[11px] text-[#89818A] mb-1">Amount (PHP)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="1"
+                      value={settingsForm.designFeeAmount ?? 150}
+                      onChange={(e) =>
+                        setSettingsForm((s) => ({ ...s, designFeeAmount: Number(e.target.value) }))
+                      }
+                      className="w-full rounded-xl border border-[#FCE4EC] bg-white px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#89818A] mb-1">Customer Label / Note</label>
+                    <input
+                      type="text"
+                      value={settingsForm.designFeeLabel || ''}
+                      onChange={(e) =>
+                        setSettingsForm((s) => ({ ...s, designFeeLabel: e.target.value }))
+                      }
+                      placeholder="Custom layout & digital proof approval"
+                      className="w-full rounded-xl border border-[#FCE4EC] bg-white px-3 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+
+                {/* Rush Order Fee */}
+                <div className="p-4 rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] space-y-3">
+                  <label className="flex items-center justify-between text-xs font-semibold text-[#29232A]">
+                    <span>Rush Order Fee</span>
+                    <input
+                      type="checkbox"
+                      className="accent-[#F43F78]"
+                      checked={settingsForm.rushOrderEnabled !== false}
+                      onChange={(e) =>
+                        setSettingsForm((s) => ({ ...s, rushOrderEnabled: e.target.checked }))
+                      }
+                    />
+                  </label>
+                  <div>
+                    <label className="block text-[11px] text-[#89818A] mb-1">Amount (PHP)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="1"
+                      value={settingsForm.rushOrderFee ?? 100}
+                      onChange={(e) =>
+                        setSettingsForm((s) => ({ ...s, rushOrderFee: Number(e.target.value) }))
+                      }
+                      className="w-full rounded-xl border border-[#FCE4EC] bg-white px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#89818A] mb-1">Customer Note</label>
+                    <input
+                      type="text"
+                      value={settingsForm.rushOrderNote || ''}
+                      onChange={(e) =>
+                        setSettingsForm((s) => ({ ...s, rushOrderNote: e.target.value }))
+                      }
+                      placeholder="Priority processing queue"
+                      className="w-full rounded-xl border border-[#FCE4EC] bg-white px-3 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Bulk Discount Tiers */}
+              <div className="p-4 rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-[#29232A]">
+                    <input
+                      type="checkbox"
+                      className="accent-[#F43F78]"
+                      checked={settingsForm.bulkDiscountEnabled !== false}
+                      onChange={(e) =>
+                        setSettingsForm((s) => ({ ...s, bulkDiscountEnabled: e.target.checked }))
+                      }
+                    />
+                    <span>Automatic Bulk Order Discounts</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettingsForm((s) => {
+                        const curr =
+                          s.bulkDiscountTiers && s.bulkDiscountTiers.length > 0
+                            ? s.bulkDiscountTiers
+                            : DEFAULT_BULK_DISCOUNT_TIERS;
+                        return {
+                          ...s,
+                          bulkDiscountTiers: [...curr, { minQty: 50, discountPercent: 10 }].slice(0, 10),
+                        };
+                      })
+                    }
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white border border-[#F8A8C5] text-[11px] font-semibold text-[#F43F78]"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add Tier</span>
+                  </button>
+                </div>
+                <div className="space-y-2">
+                  {(settingsForm.bulkDiscountTiers && settingsForm.bulkDiscountTiers.length > 0
+                    ? settingsForm.bulkDiscountTiers
+                    : DEFAULT_BULK_DISCOUNT_TIERS
+                  ).map((tier: BulkDiscountTier, idx: number) => (
+                    <div key={idx} className="flex items-center gap-2 text-xs">
+                      <span className="text-[#89818A] w-16 shrink-0">Min Qty</span>
+                      <input
+                        type="number"
+                        min={1}
+                        value={tier.minQty}
+                        onChange={(e) =>
+                          setSettingsForm((s) => {
+                            const next = [
+                              ...(s.bulkDiscountTiers && s.bulkDiscountTiers.length > 0
+                                ? s.bulkDiscountTiers
+                                : DEFAULT_BULK_DISCOUNT_TIERS),
+                            ];
+                            next[idx] = { ...next[idx], minQty: Math.max(1, Number(e.target.value) || 1) };
+                            return { ...s, bulkDiscountTiers: next };
+                          })
+                        }
+                        className="w-24 rounded-xl border border-[#FCE4EC] bg-white px-3 py-1.5 font-mono"
+                      />
+                      <span className="text-[#89818A] w-20 shrink-0">Discount %</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={80}
+                        value={tier.discountPercent}
+                        onChange={(e) =>
+                          setSettingsForm((s) => {
+                            const next = [
+                              ...(s.bulkDiscountTiers && s.bulkDiscountTiers.length > 0
+                                ? s.bulkDiscountTiers
+                                : DEFAULT_BULK_DISCOUNT_TIERS),
+                            ];
+                            next[idx] = {
+                              ...next[idx],
+                              discountPercent: Math.min(80, Math.max(0, Number(e.target.value) || 0)),
+                            };
+                            return { ...s, bulkDiscountTiers: next };
+                          })
+                        }
+                        className="w-24 rounded-xl border border-[#FCE4EC] bg-white px-3 py-1.5 font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSettingsForm((s) => {
+                            const next = (
+                              s.bulkDiscountTiers && s.bulkDiscountTiers.length > 0
+                                ? s.bulkDiscountTiers
+                                : DEFAULT_BULK_DISCOUNT_TIERS
+                            ).filter((_, i) => i !== idx);
+                            return { ...s, bulkDiscountTiers: next };
+                          })
+                        }
+                        className="p-1.5 rounded-full hover:bg-red-50 text-red-600"
+                        aria-label="Remove discount tier"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
             <button
               type="submit"
               disabled={savingSettings}
@@ -3910,6 +4962,113 @@ export function AdminPortal({
                         className="sr-only"
                       />
                     </label>
+                  </div>
+                </div>
+
+                {/* MOQ, Printing Specifications & Color Options */}
+                <div className="rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] p-4 space-y-3">
+                  <div>
+                    <p className="text-xs font-semibold text-[#29232A]">
+                      Minimum Order Quantity &amp; Customization Options
+                    </p>
+                    <p className="text-[11px] text-[#89818A]">
+                      Leave option lists blank to use smart category defaults. Separate choices with commas.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="block font-medium text-[#29232A] mb-1">
+                        Minimum Order Quantity (MOQ)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        step="1"
+                        value={editingProduct.minOrderQty ?? 1}
+                        onChange={(e) =>
+                          setEditingProduct((p) =>
+                            p ? { ...p, minOrderQty: Math.max(1, Number(e.target.value) || 1) } : null,
+                          )
+                        }
+                        className="w-full rounded-xl border border-[#FCE4EC] bg-white px-3 py-2 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-[#29232A] mb-1">
+                        Color Options (comma-separated)
+                      </label>
+                      <input
+                        type="text"
+                        value={specCsv.colorOptions}
+                        onChange={(e) => setSpecCsv((s) => ({ ...s, colorOptions: e.target.value }))}
+                        placeholder="White, Black, Pink, Full Color"
+                        className="w-full rounded-xl border border-[#FCE4EC] bg-white px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-[#29232A] mb-1">
+                        Paper Types
+                      </label>
+                      <input
+                        type="text"
+                        value={specCsv.paperTypes}
+                        onChange={(e) => setSpecCsv((s) => ({ ...s, paperTypes: e.target.value }))}
+                        placeholder="Glossy, Matte, Bond, Cardstock"
+                        className="w-full rounded-xl border border-[#FCE4EC] bg-white px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-[#29232A] mb-1">
+                        Materials
+                      </label>
+                      <input
+                        type="text"
+                        value={specCsv.materials}
+                        onChange={(e) => setSpecCsv((s) => ({ ...s, materials: e.target.value }))}
+                        placeholder="Vinyl, Tarpaulin, Cotton"
+                        className="w-full rounded-xl border border-[#FCE4EC] bg-white px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-[#29232A] mb-1">
+                        Sizes
+                      </label>
+                      <input
+                        type="text"
+                        value={specCsv.sizes}
+                        onChange={(e) => setSpecCsv((s) => ({ ...s, sizes: e.target.value }))}
+                        placeholder="A4, 4R, 5R, 3×4 ft"
+                        className="w-full rounded-xl border border-[#FCE4EC] bg-white px-3 py-2"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-[#29232A] mb-1">
+                        Thickness Options
+                      </label>
+                      <input
+                        type="text"
+                        value={specCsv.thicknessOptions}
+                        onChange={(e) =>
+                          setSpecCsv((s) => ({ ...s, thicknessOptions: e.target.value }))
+                        }
+                        placeholder="70gsm, 230gsm, 13oz"
+                        className="w-full rounded-xl border border-[#FCE4EC] bg-white px-3 py-2"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-medium text-[#29232A] mb-1">
+                        Finishing Options
+                      </label>
+                      <input
+                        type="text"
+                        value={specCsv.finishingOptions}
+                        onChange={(e) =>
+                          setSpecCsv((s) => ({ ...s, finishingOptions: e.target.value }))
+                        }
+                        placeholder="Glossy Laminate, Matte Laminate, Die-Cut, Eyelets"
+                        className="w-full rounded-xl border border-[#FCE4EC] bg-white px-3 py-2"
+                      />
+                    </div>
                   </div>
                 </div>
 

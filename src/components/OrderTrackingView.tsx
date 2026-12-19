@@ -1,26 +1,31 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useState, type ChangeEvent } from 'react';
 import {
-  AlertTriangle,
+  Calendar,
   CheckCircle2,
-  Clock,
   ExternalLink,
+  Eye,
   FileText,
+  History,
   LogOut,
   MessageCircle,
+  MessageSquareWarning,
   Package,
-  Search,
+  Palette,
+  RotateCcw,
   Shield,
   Upload,
-  XCircle,
+  X,
+  Zap,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { authFetch, formatFirebaseAuthError, logOut, signInWithGoogle } from '../lib/firebase';
 import {
   fetchCustomerOrders,
   fetchOrderItems,
+  fetchProofHistory,
   formatFirestoreDate,
   formatPhp,
-  lookupOrderTracking,
+  respondToLayoutDraft,
   resubmitPaymentReceipt,
 } from '../lib/firestoreStore';
 import {
@@ -29,57 +34,57 @@ import {
   type BusinessSettings,
   type OrderItemRecord,
   type OrderRecord,
-  type OrderStatus,
-  type OrderTrackingRecord,
+  type ProofHistoryEntry,
 } from '../types';
 
-const PIPELINE_STEPS: OrderStatus[] = [
-  'PENDING',
-  'PENDING VERIFICATION',
-  'PAYMENT CONFIRMED',
-  'PROCESSING',
-  'DESIGNING',
-  'PRINTING',
-  'READY FOR PICKUP',
-  'OUT FOR DELIVERY',
-  'COMPLETED',
-];
-
 interface OrderTrackingViewProps {
-  mode: 'track' | 'orders';
   user: User | null;
   settings: BusinessSettings;
-  initialOrderCode?: string;
   onGoToAdmin?: () => void;
+  onReorder?: (order: OrderRecord, items: OrderItemRecord[]) => void;
+}
+
+function formatPickupDate(raw?: string): string {
+  if (!raw) return '';
+  const d = new Date(raw.length === 10 ? `${raw}T00:00:00` : raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  return raw.length > 10
+    ? d.toLocaleString('en-PH', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      })
+    : d.toLocaleDateString('en-PH', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
 }
 
 export function OrderTrackingView({
-  mode,
   user,
   settings,
-  initialOrderCode,
   onGoToAdmin,
+  onReorder,
 }: OrderTrackingViewProps) {
-  const [orderCodeInput, setOrderCodeInput] = useState(initialOrderCode || '');
-  const [contactInput, setContactInput] = useState('');
-  const [searching, setSearching] = useState(false);
-  const [trackError, setTrackError] = useState('');
-  const [trackingResult, setTrackingResult] = useState<OrderTrackingRecord | null>(null);
-
   const [myOrders, setMyOrders] = useState<OrderRecord[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [orderItemsMap, setOrderItemsMap] = useState<Record<string, OrderItemRecord[]>>({});
+  const [proofHistoryMap, setProofHistoryMap] = useState<Record<string, ProofHistoryEntry[]>>({});
   const [uploadingForOrderId, setUploadingForOrderId] = useState<string | null>(null);
+  const [reorderingId, setReorderingId] = useState<string | null>(null);
+  const [revisionOpenId, setRevisionOpenId] = useState<string | null>(null);
+  const [revisionNotes, setRevisionNotes] = useState<Record<string, string>>({});
+  const [submittingLayoutId, setSubmittingLayoutId] = useState<string | null>(null);
+  const [previewDraftOrder, setPreviewDraftOrder] = useState<OrderRecord | null>(null);
   const [ordersError, setOrdersError] = useState('');
   const [ordersSuccess, setOrdersSuccess] = useState('');
 
   const messengerName = settings.messengerName || 'MATT CATALAN';
   const messengerUrl = settings.messengerUrl || 'https://m.me/';
-
-  useEffect(() => {
-    if (initialOrderCode) setOrderCodeInput(initialOrderCode);
-  }, [initialOrderCode]);
 
   const reloadCustomerOrders = async () => {
     if (!user) return;
@@ -93,39 +98,10 @@ export function OrderTrackingView({
   };
 
   useEffect(() => {
-    if (mode === 'orders' && user) {
+    if (user) {
       reloadCustomerOrders();
     }
-  }, [mode, user]);
-
-  const handleTrackSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setTrackError('');
-    setTrackingResult(null);
-
-    if (!orderCodeInput.trim() || !contactInput.trim()) {
-      setTrackError('Please enter both your Order ID and registered phone number or email.');
-      return;
-    }
-
-    setSearching(true);
-    try {
-      const res = await lookupOrderTracking(orderCodeInput, contactInput);
-      if (!res.found) {
-        setTrackError('No order found with that Order ID. Please double-check your receipt.');
-        return;
-      }
-      if (!res.authorized || !res.tracking) {
-        setTrackError('Contact details do not match this Order ID.');
-        return;
-      }
-      setTrackingResult(res.tracking);
-    } catch (err) {
-      setTrackError(err instanceof Error ? err.message : 'Unable to look up order.');
-    } finally {
-      setSearching(false);
-    }
-  };
+  }, [user]);
 
   const handleToggleOrderItems = async (orderId: string) => {
     if (expandedOrderId === orderId) {
@@ -133,10 +109,22 @@ export function OrderTrackingView({
       return;
     }
     setExpandedOrderId(orderId);
+    const tasks: Promise<void>[] = [];
     if (!orderItemsMap[orderId]) {
-      const items = await fetchOrderItems(orderId);
-      setOrderItemsMap((prev) => ({ ...prev, [orderId]: items }));
+      tasks.push(
+        fetchOrderItems(orderId).then((items) => {
+          setOrderItemsMap((prev) => ({ ...prev, [orderId]: items }));
+        }),
+      );
     }
+    if (!proofHistoryMap[orderId]) {
+      tasks.push(
+        fetchProofHistory(orderId).then((entries) => {
+          setProofHistoryMap((prev) => ({ ...prev, [orderId]: entries }));
+        }),
+      );
+    }
+    await Promise.all(tasks);
   };
 
   const handleReuploadReceipt = async (order: OrderRecord, e: ChangeEvent<HTMLInputElement>) => {
@@ -177,6 +165,86 @@ export function OrderTrackingView({
     }
   };
 
+  const handleReorderClick = async (order: OrderRecord) => {
+    if (!onReorder) return;
+    setOrdersError('');
+    setReorderingId(order.id);
+    try {
+      let items = orderItemsMap[order.id];
+      if (!items) {
+        items = await fetchOrderItems(order.id);
+        setOrderItemsMap((prev) => ({ ...prev, [order.id]: items }));
+      }
+      if (!items || items.length === 0) {
+        setOrdersError(`No line items found for order ${order.orderCode}.`);
+        return;
+      }
+      onReorder(order, items);
+    } catch (err) {
+      setOrdersError(err instanceof Error ? err.message : 'Unable to load order items for reorder.');
+    } finally {
+      setReorderingId(null);
+    }
+  };
+
+  const handleApproveLayout = async (order: OrderRecord) => {
+    setOrdersError('');
+    setOrdersSuccess('');
+    setSubmittingLayoutId(order.id);
+    try {
+      await respondToLayoutDraft({
+        orderId: order.id,
+        decision: 'APPROVED',
+        userId: user?.uid,
+        actorName: user?.displayName || order.customerName || 'Customer',
+        version: order.proofVersion || 1,
+        draftUrl: order.draftUrl,
+        draftFileName: order.draftFileName,
+      });
+      await reloadCustomerOrders();
+      const entries = await fetchProofHistory(order.id);
+      setProofHistoryMap((prev) => ({ ...prev, [order.id]: entries }));
+      setRevisionOpenId(null);
+      setOrdersSuccess(`Layout approved for ${order.orderCode}! Our studio can now proceed with printing.`);
+    } catch (err) {
+      setOrdersError(err instanceof Error ? err.message : 'Unable to approve layout right now.');
+    } finally {
+      setSubmittingLayoutId(null);
+    }
+  };
+
+  const handleRequestLayoutChanges = async (order: OrderRecord) => {
+    const note = (revisionNotes[order.id] || '').trim();
+    if (!note) {
+      setOrdersError('Please describe the changes you want made to the layout before submitting.');
+      return;
+    }
+    setOrdersError('');
+    setOrdersSuccess('');
+    setSubmittingLayoutId(order.id);
+    try {
+      await respondToLayoutDraft({
+        orderId: order.id,
+        decision: 'CHANGES_REQUESTED',
+        revisionNote: note,
+        userId: user?.uid,
+        actorName: user?.displayName || order.customerName || 'Customer',
+        version: order.proofVersion || 1,
+        draftUrl: order.draftUrl,
+        draftFileName: order.draftFileName,
+      });
+      await reloadCustomerOrders();
+      const entries = await fetchProofHistory(order.id);
+      setProofHistoryMap((prev) => ({ ...prev, [order.id]: entries }));
+      setRevisionOpenId(null);
+      setOrdersSuccess(`Change request sent for ${order.orderCode}. We will update your layout draft shortly.`);
+    } catch (err) {
+      setOrdersError(err instanceof Error ? err.message : 'Unable to send revision request.');
+    } finally {
+      setSubmittingLayoutId(null);
+    }
+  };
+
   const paymentBadgeClass = (status: string) => {
     switch (status) {
       case 'PAID':
@@ -191,211 +259,6 @@ export function OrderTrackingView({
     }
   };
 
-  if (mode === 'track') {
-    const activeIdx = trackingResult ? PIPELINE_STEPS.indexOf(trackingResult.status) : -1;
-
-    return (
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-10 space-y-7">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-[#F43F78]">
-            Live Order Status
-          </p>
-          <h1 className="text-2xl sm:text-3xl font-semibold text-[#29232A] mt-1">
-            Track My Print Order
-          </h1>
-          <p className="text-sm text-[#89818A] mt-1">
-            Enter your Order ID and the phone number or email used at checkout.
-          </p>
-        </div>
-
-        <form onSubmit={handleTrackSubmit} className="pink-card rounded-[26px] p-6 space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-[#29232A] mb-1.5">
-                Order ID *
-              </label>
-              <input
-                type="text"
-                required
-                value={orderCodeInput}
-                onChange={(e) => setOrderCodeInput(e.target.value)}
-                placeholder="JM-2026-481201"
-                className="w-full rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] px-4 py-3 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-[#F43F78]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-[#29232A] mb-1.5">
-                Registered Phone or Email *
-              </label>
-              <input
-                type="text"
-                required
-                value={contactInput}
-                onChange={(e) => setContactInput(e.target.value)}
-                placeholder="0917 123 4567"
-                className="w-full rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#F43F78]"
-              />
-            </div>
-          </div>
-
-          {trackError && (
-            <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs font-medium text-red-700">
-              {trackError}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="submit"
-              disabled={searching}
-              className="pink-btn-primary inline-flex items-center gap-2 px-6 py-3 rounded-full text-sm font-medium disabled:opacity-50"
-            >
-              <Search className="w-4 h-4" />
-              <span>{searching ? 'Checking Status...' : 'Track My Order'}</span>
-            </button>
-            <a
-              href={messengerUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-4 py-3 rounded-full bg-[#0084FF] text-white text-xs font-semibold hover:opacity-95"
-            >
-              <MessageCircle className="w-4 h-4" />
-              <span>CONTACT US ON MESSENGER ({messengerName})</span>
-            </a>
-          </div>
-        </form>
-
-        {trackingResult && (
-          <div className="pink-card rounded-[26px] p-6 space-y-6 animate-fade-slide-up">
-            <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#FCE4EC]">
-              <div>
-                <p className="text-xs text-[#89818A]">Order Reference</p>
-                <p className="text-xl font-semibold font-mono text-[#29232A]">
-                  {trackingResult.orderCode}
-                </p>
-                <p className="text-xs text-[#89818A] mt-0.5">
-                  {trackingResult.deliveryOption
-                    ? DELIVERY_OPTION_LABELS[trackingResult.deliveryOption]
-                    : trackingResult.fulfillmentType === 'DELIVERY'
-                      ? 'Delivery'
-                      : 'Store Pickup'}
-                </p>
-              </div>
-              <div className="text-right space-y-1">
-                <span
-                  className={`inline-block px-3 py-1 rounded-full border text-[11px] font-semibold ${paymentBadgeClass(
-                    trackingResult.paymentStatus,
-                  )}`}
-                >
-                  Payment: {trackingResult.paymentStatus}
-                </span>
-                <p className="text-lg font-semibold font-mono tabular-nums text-[#F43F78]">
-                  {formatPhp(trackingResult.totalAmount)}
-                </p>
-              </div>
-            </div>
-
-            {typeof trackingResult.subtotal === 'number' && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-[#FFF9FC] p-3.5 rounded-2xl border border-[#FCE4EC]">
-                <div>
-                  <p className="text-[#89818A]">Order Subtotal</p>
-                  <p className="font-mono font-semibold text-[#29232A]">
-                    {formatPhp(trackingResult.subtotal)}
-                  </p>
-                </div>
-                {Number(trackingResult.discountAmount || 0) > 0 && (
-                  <div>
-                    <p className="text-emerald-700 font-medium">
-                      Christmas Discount ({trackingResult.promoCode || 'PROMO'})
-                    </p>
-                    <p className="font-mono font-semibold text-emerald-700">
-                      -{formatPhp(Number(trackingResult.discountAmount || 0))}
-                    </p>
-                  </div>
-                )}
-                <div>
-                  <p className="text-[#89818A]">Delivery Fee</p>
-                  <p className="font-mono font-semibold text-[#F43F78]">
-                    {Number(trackingResult.deliveryFee || 0) === 0
-                      ? 'FREE (₱0.00)'
-                      : formatPhp(Number(trackingResult.deliveryFee || 0))}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-[#89818A]">FINAL TOTAL</p>
-                  <p className="font-mono font-bold text-[#F43F78]">
-                    {formatPhp(trackingResult.totalAmount)}
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {trackingResult.customerNotification && (
-              <div
-                className={`p-4 rounded-2xl border text-xs flex items-start gap-2.5 ${
-                  trackingResult.paymentStatus === 'REJECTED'
-                    ? 'bg-red-50 border-red-200 text-red-800'
-                    : trackingResult.paymentStatus === 'PAID'
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                      : 'bg-amber-50 border-amber-200 text-amber-900'
-                }`}
-              >
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-semibold">Payment &amp; Order Update</p>
-                  <p className="mt-0.5">{trackingResult.customerNotification}</p>
-                </div>
-              </div>
-            )}
-
-            {trackingResult.status === 'CANCELLED' ? (
-              <div className="flex items-center gap-3 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-800">
-                <XCircle className="w-5 h-5 shrink-0" />
-                <div>
-                  <p className="text-sm font-semibold">Order Cancelled</p>
-                  <p className="text-xs mt-0.5">
-                    Updated {formatFirestoreDate(trackingResult.updatedAt)}
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <p className="text-xs font-semibold uppercase tracking-wider text-[#89818A]">
-                  Production Pipeline · Current:{' '}
-                  <span className="text-[#F43F78]">{trackingResult.status}</span>
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {PIPELINE_STEPS.map((step, index) => {
-                    const reached = activeIdx >= index;
-                    const isCurrent = activeIdx === index;
-                    return (
-                      <div
-                        key={step}
-                        className={`flex items-center gap-2.5 p-3.5 rounded-2xl border text-xs font-medium ${
-                          isCurrent
-                            ? 'border-[#F43F78] bg-[#FCE4EC]/60 text-[#29232A] font-semibold'
-                            : reached
-                              ? 'border-[#F8A8C5] bg-white text-[#29232A]'
-                              : 'border-[#FCE4EC] bg-[#FFF9FC] text-[#89818A]'
-                        }`}
-                      >
-                        {reached ? (
-                          <CheckCircle2 className="w-4 h-4 shrink-0 text-[#F43F78]" />
-                        ) : (
-                          <Clock className="w-4 h-4 shrink-0 text-[#F8A8C5]" />
-                        )}
-                        <span>{step}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  }
 
   // My Orders & Profile View
   return (
@@ -556,10 +419,48 @@ export function OrderTrackingView({
                           >
                             Payment: {order.paymentStatus}
                           </span>
+                          {order.layoutApprovalStatus === 'PENDING_APPROVAL' && (
+                            <span className="px-2.5 py-0.5 rounded-full border border-sky-200 bg-sky-100 text-sky-800 font-semibold">
+                              Draft Ready for Approval
+                            </span>
+                          )}
+                          {order.layoutApprovalStatus === 'APPROVED' && (
+                            <span className="px-2.5 py-0.5 rounded-full border border-emerald-200 bg-emerald-100 text-emerald-800 font-semibold">
+                              Layout Approved
+                            </span>
+                          )}
+                          {order.layoutApprovalStatus === 'CHANGES_REQUESTED' && (
+                            <span className="px-2.5 py-0.5 rounded-full border border-amber-200 bg-amber-100 text-amber-800 font-semibold">
+                              Changes Requested
+                            </span>
+                          )}
+                          {order.rushOrderRequested && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-amber-300 bg-amber-100 text-amber-900 font-semibold">
+                              <Zap className="w-3 h-3" />
+                              Rush Order
+                            </span>
+                          )}
+                          {order.customLayoutRequested && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-[#F8A8C5] bg-[#FCE4EC]/70 text-[#F43F78] font-semibold">
+                              <Palette className="w-3 h-3" />
+                              Custom Layout
+                            </span>
+                          )}
+                          {typeof order.customPriceOverride === 'number' && (
+                            <span className="px-2.5 py-0.5 rounded-full border border-purple-200 bg-purple-100 text-purple-800 font-semibold">
+                              Custom Quote Applied
+                            </span>
+                          )}
                           <span className="text-[#89818A]">
                             {PAYMENT_METHOD_LABELS[order.paymentMethod] || order.paymentMethod}
                           </span>
                         </div>
+                        {order.confirmedPickupDate && (
+                          <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-full px-2.5 py-0.5">
+                            <Calendar className="w-3.5 h-3.5" />
+                            <span>Confirmed Pickup: {formatPickupDate(order.confirmedPickupDate)}</span>
+                          </p>
+                        )}
                         {(order.customerNotification || order.paymentVerifiedNote) && (
                           <p
                             className={`text-xs mt-1 font-medium ${
@@ -594,6 +495,17 @@ export function OrderTrackingView({
                             />
                           </label>
                         )}
+                        {onReorder && (
+                          <button
+                            type="button"
+                            disabled={reorderingId === order.id}
+                            onClick={() => handleReorderClick(order)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#FCE4EC]/75 hover:bg-[#FCE4EC] text-xs font-semibold text-[#F43F78] whitespace-nowrap shrink-0 disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>{reorderingId === order.id ? 'Adding...' : 'Reorder'}</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleToggleOrderItems(order.id)}
@@ -604,15 +516,187 @@ export function OrderTrackingView({
                       </div>
                     </div>
 
+                    {/* Prominent Layout Draft Preview & Approval Panel */}
+                    {order.draftUrl && (
+                      <div className="px-5 py-4 bg-sky-50/55 border-t border-sky-200/80 space-y-3">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-0.5">
+                            <p className="text-xs font-semibold uppercase tracking-wider text-sky-800">
+                              Layout Draft Preview
+                            </p>
+                            <p className="text-xs text-[#29232A]">
+                              {order.layoutApprovalStatus === 'APPROVED'
+                                ? 'You approved this layout. It is ready for printing.'
+                                : order.layoutApprovalStatus === 'CHANGES_REQUESTED'
+                                  ? 'You requested changes. Our designer will upload an updated draft.'
+                                  : 'Please review your draft carefully and approve it or request changes before we print.'}
+                            </p>
+                            {order.layoutAdminNote && (
+                              <p className="text-xs text-[#89818A] pt-0.5">
+                                Designer note: <span className="text-[#29232A]">{order.layoutAdminNote}</span>
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {order.draftMimeType?.startsWith('image/') && (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewDraftOrder(order)}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white border border-sky-200 text-xs font-semibold text-sky-800 hover:bg-sky-50"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Zoom Preview</span>
+                              </button>
+                            )}
+                            <a
+                              href={order.draftUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white border border-[#FCE4EC] text-xs font-medium text-[#29232A] hover:border-[#F43F78]"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5 text-[#F43F78]" />
+                              <span>{order.draftFileName || 'Open Draft'}</span>
+                            </a>
+                          </div>
+                        </div>
+
+                        {order.draftMimeType?.startsWith('image/') && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewDraftOrder(order)}
+                            className="block w-full sm:w-auto text-left"
+                          >
+                            <img
+                              src={order.draftUrl}
+                              alt={`Layout draft for ${order.orderCode}`}
+                              className="max-h-56 rounded-2xl border border-sky-200 bg-white object-contain hover:opacity-95 transition-opacity"
+                            />
+                          </button>
+                        )}
+
+                        {order.layoutRevisionNote && (
+                          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                            <span className="font-semibold">Your requested changes:</span>{' '}
+                            {order.layoutRevisionNote}
+                          </div>
+                        )}
+
+                        {order.orderStatus !== 'COMPLETED' && order.orderStatus !== 'CANCELLED' && (
+                          <div className="space-y-2.5 pt-1">
+                            {order.layoutApprovalStatus !== 'APPROVED' && (
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  disabled={submittingLayoutId === order.id}
+                                  onClick={() => handleApproveLayout(order)}
+                                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-50"
+                                >
+                                  <CheckCircle2 className="w-4 h-4" />
+                                  <span>
+                                    {submittingLayoutId === order.id
+                                      ? 'Saving...'
+                                      : 'Approve Layout for Printing'}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={submittingLayoutId === order.id}
+                                  onClick={() => {
+                                    setRevisionOpenId((prev) => (prev === order.id ? null : order.id));
+                                    setRevisionNotes((prev) => ({
+                                      ...prev,
+                                      [order.id]: prev[order.id] ?? order.layoutRevisionNote ?? '',
+                                    }));
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white border border-amber-300 text-amber-800 hover:bg-amber-50 text-xs font-semibold disabled:opacity-50"
+                                >
+                                  <MessageSquareWarning className="w-4 h-4" />
+                                  <span>
+                                    {order.layoutApprovalStatus === 'CHANGES_REQUESTED'
+                                      ? 'Update Change Request'
+                                      : 'Request Changes'}
+                                  </span>
+                                </button>
+                              </div>
+                            )}
+
+                            {revisionOpenId === order.id && (
+                              <div className="p-3.5 rounded-2xl bg-white border border-amber-200 space-y-2.5">
+                                <label className="block text-xs font-semibold text-[#29232A]">
+                                  What should we adjust before printing?
+                                </label>
+                                <textarea
+                                  rows={3}
+                                  maxLength={600}
+                                  value={revisionNotes[order.id] || ''}
+                                  onChange={(e) =>
+                                    setRevisionNotes((prev) => ({
+                                      ...prev,
+                                      [order.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="e.g., Fix spelling of the name, make the title larger, brighten background..."
+                                  className="w-full rounded-xl border border-[#FCE4EC] bg-[#FFF9FC] px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#F43F78]"
+                                />
+                                <div className="flex justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setRevisionOpenId(null)}
+                                    className="px-3.5 py-1.5 rounded-full border border-[#FCE4EC] text-xs font-medium text-[#29232A]"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={submittingLayoutId === order.id}
+                                    onClick={() => handleRequestLayoutChanges(order)}
+                                    className="px-4 py-1.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold disabled:opacity-50"
+                                  >
+                                    {submittingLayoutId === order.id ? 'Sending...' : 'Send Change Request'}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {expanded && (
                       <div className="px-5 py-4 bg-[#FFF9FC] border-t border-[#FCE4EC] space-y-3">
-                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs bg-white p-3.5 rounded-2xl border border-[#FCE4EC]">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs bg-white p-3.5 rounded-2xl border border-[#FCE4EC]">
                           <div>
                             <p className="text-[#89818A]">Order Subtotal</p>
                             <p className="font-mono font-semibold text-[#29232A]">
                               {formatPhp(order.subtotal)}
                             </p>
                           </div>
+                          {Number(order.designFee || 0) > 0 && (
+                            <div>
+                              <p className="text-[#89818A]">Design Service Fee</p>
+                              <p className="font-mono font-semibold text-[#29232A]">
+                                +{formatPhp(Number(order.designFee || 0))}
+                              </p>
+                            </div>
+                          )}
+                          {Number(order.rushFee || 0) > 0 && (
+                            <div>
+                              <p className="text-amber-700 font-medium">Rush Order Fee</p>
+                              <p className="font-mono font-semibold text-amber-800">
+                                +{formatPhp(Number(order.rushFee || 0))}
+                              </p>
+                            </div>
+                          )}
+                          {Number(order.bulkDiscountAmount || 0) > 0 && (
+                            <div>
+                              <p className="text-emerald-700 font-medium">
+                                Bulk Discount {order.bulkDiscountPercent ? `(${order.bulkDiscountPercent}%)` : ''}
+                              </p>
+                              <p className="font-mono font-semibold text-emerald-700">
+                                -{formatPhp(Number(order.bulkDiscountAmount || 0))}
+                              </p>
+                            </div>
+                          )}
                           {Number(order.discountAmount || 0) > 0 && (
                             <div>
                               <p className="text-emerald-700 font-medium">
@@ -640,6 +724,39 @@ export function OrderTrackingView({
                             </p>
                           </div>
                         </div>
+
+                        {typeof order.customPriceOverride === 'number' && (
+                          <div className="p-3 rounded-2xl bg-purple-50 border border-purple-200 text-xs text-purple-900">
+                            <strong>Custom Price Confirmed:</strong>{' '}
+                            <span className="font-mono font-semibold">
+                              {formatPhp(order.customPriceOverride)}
+                            </span>
+                            {order.customPriceReason ? ` — ${order.customPriceReason}` : ''}
+                          </div>
+                        )}
+
+                        {order.generalFiles && order.generalFiles.length > 0 && (
+                          <div className="p-3.5 rounded-2xl bg-white border border-[#FCE4EC] space-y-1.5 text-xs">
+                            <p className="font-semibold text-[#29232A]">
+                              Additional Attached Files ({order.generalFiles.length})
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              {order.generalFiles.map((f, idx) => (
+                                <a
+                                  key={`${f.fileUrl || f.fileName}-${idx}`}
+                                  href={f.fileUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#FCE4EC]/50 text-[#F43F78] font-medium hover:underline"
+                                >
+                                  <FileText className="w-3 h-3" />
+                                  <span>{f.fileName}</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              ))}
+                            </div>
+                          </div>
+                        )}
 
                         {order.receiptUrl && (
                           <div className="p-3.5 rounded-2xl bg-white border border-[#FCE4EC] space-y-2">
@@ -672,6 +789,60 @@ export function OrderTrackingView({
                           </div>
                         )}
 
+                        {(order.draftUrl || order.customLayoutRequested || (proofHistoryMap[order.id]?.length || 0) > 0) && (
+                          <div className="p-3.5 rounded-2xl bg-white border border-[#FCE4EC] space-y-2">
+                            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#29232A]">
+                              <History className="w-3.5 h-3.5 text-[#F43F78]" />
+                              <span>Digital Proof Approval History</span>
+                            </p>
+                            {!proofHistoryMap[order.id] || proofHistoryMap[order.id].length === 0 ? (
+                              <p className="text-[11px] text-[#89818A]">
+                                No proof history entries recorded yet.
+                              </p>
+                            ) : (
+                              <div className="space-y-2">
+                                {proofHistoryMap[order.id].map((entry) => (
+                                  <div
+                                    key={entry.id}
+                                    className="flex flex-wrap items-start justify-between gap-2 text-[11px] p-2.5 rounded-xl bg-[#FFF9FC] border border-[#FCE4EC]"
+                                  >
+                                    <div className="space-y-0.5">
+                                      <p className="font-semibold text-[#29232A]">
+                                        v{entry.version} ·{' '}
+                                        {entry.action === 'APPROVED'
+                                          ? 'Approved for Printing'
+                                          : entry.action === 'CHANGES_REQUESTED'
+                                            ? 'Revision Requested'
+                                            : 'Proof Draft Uploaded'}{' '}
+                                        <span className="text-[#89818A] font-normal">
+                                          by {entry.actorName} ({entry.actorRole})
+                                        </span>
+                                      </p>
+                                      {entry.note && (
+                                        <p className="text-[#29232A]">{entry.note}</p>
+                                      )}
+                                      {entry.draftUrl && (
+                                        <a
+                                          href={entry.draftUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 text-[#F43F78] hover:underline"
+                                        >
+                                          <span>{entry.draftFileName || 'View draft file'}</span>
+                                          <ExternalLink className="w-3 h-3" />
+                                        </a>
+                                      )}
+                                    </div>
+                                    <span className="text-[#89818A] shrink-0">
+                                      {formatFirestoreDate(entry.createdAt)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         {items.length === 0 ? (
                           <p className="text-xs text-[#89818A]">Loading items...</p>
                         ) : (
@@ -689,16 +860,33 @@ export function OrderTrackingView({
                                     Specs: {item.specifications}
                                   </p>
                                 )}
-                                {item.fileUrl && (
-                                  <a
-                                    href={item.fileUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 text-[#F43F78] font-medium hover:underline mt-1"
-                                  >
-                                    <span>{item.fileName || 'Uploaded design'}</span>
-                                    <ExternalLink className="w-3 h-3" />
-                                  </a>
+                                {item.files && item.files.length > 0 ? (
+                                  <div className="flex flex-wrap gap-2 mt-1">
+                                    {item.files.map((f, idx) => (
+                                      <a
+                                        key={`${f.fileName}-${idx}`}
+                                        href={f.fileUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 text-[#F43F78] font-medium hover:underline"
+                                      >
+                                        <span>{f.fileName || `File ${idx + 1}`}</span>
+                                        <ExternalLink className="w-3 h-3" />
+                                      </a>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  item.fileUrl && (
+                                    <a
+                                      href={item.fileUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 text-[#F43F78] font-medium hover:underline mt-1"
+                                    >
+                                      <span>{item.fileName || 'Uploaded design'}</span>
+                                      <ExternalLink className="w-3 h-3" />
+                                    </a>
+                                  )
                                 )}
                               </div>
                               <span className="font-mono font-semibold tabular-nums text-[#29232A]">
@@ -715,6 +903,47 @@ export function OrderTrackingView({
             </div>
           )}
         </>
+      )}
+
+      {/* Full-Screen Draft Preview Lightbox */}
+      {previewDraftOrder && previewDraftOrder.draftUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-[#29232A]/75 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setPreviewDraftOrder(null)}
+        >
+          <div
+            className="bg-white rounded-[24px] max-w-4xl w-full max-h-[92vh] overflow-hidden flex flex-col shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-[#FCE4EC] flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-mono font-semibold text-[#F43F78]">
+                  {previewDraftOrder.orderCode}
+                </p>
+                <p className="text-sm font-semibold text-[#29232A]">
+                  {previewDraftOrder.draftFileName || 'Layout Draft Preview'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewDraftOrder(null)}
+                className="p-2 rounded-full hover:bg-[#FCE4EC]/50"
+                aria-label="Close preview"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-auto bg-[#FFF9FC] p-4 flex items-center justify-center">
+              <img
+                src={previewDraftOrder.draftUrl}
+                alt={`Full preview for ${previewDraftOrder.orderCode}`}
+                className="max-h-[72vh] w-auto object-contain rounded-xl border border-[#FCE4EC] bg-white"
+              />
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

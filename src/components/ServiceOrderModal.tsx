@@ -8,17 +8,21 @@ import {
   FileText,
   Heart,
   Minus,
+  Palette,
   Plus,
   Printer,
   Ruler,
   ShieldCheck,
+  SlidersHorizontal,
   Star,
   Upload,
+  X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { BUSINESS_LOGO_URL } from '../data/seedCatalog';
 import { authFetch, signInWithGoogle } from '../lib/firebase';
 import { formatPhp } from '../lib/firestoreStore';
+import { getColorSwatchHex, getProductSpecOptions } from '../lib/pricing';
 import type { PriceOption, Product, UploadedFileMeta } from '../types';
 
 interface ServiceOrderModalProps {
@@ -32,6 +36,7 @@ interface ServiceOrderModalProps {
     quantity: number;
     specifications: string;
     uploadedFile?: UploadedFileMeta | null;
+    uploadedFiles?: UploadedFileMeta[];
   }) => void;
 }
 
@@ -45,24 +50,41 @@ export function ServiceOrderModal({
 }: ServiceOrderModalProps) {
   const [quantity, setQuantity] = useState(1);
   const [selectedOptionId, setSelectedOptionId] = useState('');
+  const [selectedPaperType, setSelectedPaperType] = useState('');
+  const [selectedMaterial, setSelectedMaterial] = useState('');
+  const [selectedSize, setSelectedSize] = useState('');
+  const [selectedThickness, setSelectedThickness] = useState('');
+  const [selectedFinishing, setSelectedFinishing] = useState('');
+  const [selectedColor, setSelectedColor] = useState('');
   const [specifications, setSpecifications] = useState('');
-  const [uploadedFile, setUploadedFile] = useState<UploadedFileMeta | null>(null);
+  const [uploadedFiles, setUploadedFiles] = useState<UploadedFileMeta[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
     if (product) {
-      setQuantity(1);
+      const moq = Math.max(1, Math.floor(Number(product.minOrderQty || 1)));
+      const specOpts = getProductSpecOptions(product);
+      setQuantity(moq);
       setSelectedOptionId(product.priceOptions?.[0]?.id || '');
+      setSelectedPaperType(specOpts.paperTypes[0] || '');
+      setSelectedMaterial(specOpts.materials[0] || '');
+      setSelectedSize(specOpts.sizes[0] || '');
+      setSelectedThickness(specOpts.thicknessOptions[0] || '');
+      setSelectedFinishing(specOpts.finishingOptions[0] || '');
+      setSelectedColor(specOpts.colorOptions[0] || '');
       setSpecifications('');
-      setUploadedFile(null);
+      setUploadedFiles([]);
       setUploadError('');
       setImgFailed(false);
     }
   }, [product]);
 
   if (!product) return null;
+
+  const minOrderQty = Math.max(1, Math.floor(Number(product.minOrderQty || 1)));
+  const specOpts = getProductSpecOptions(product);
 
   const options = product.priceOptions || [];
   const selectedOption: PriceOption | undefined =
@@ -85,9 +107,16 @@ export function ServiceOrderModal({
   }
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const fileList = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (fileList.length === 0) return;
     setUploadError('');
+
+    const remainingSlots = Math.max(0, 10 - uploadedFiles.length);
+    if (remainingSlots <= 0) {
+      setUploadError('You can attach up to 10 design files per item.');
+      return;
+    }
 
     if (!user) {
       try {
@@ -96,34 +125,38 @@ export function ServiceOrderModal({
         setUploadError(
           err instanceof Error
             ? err.message
-            : 'Please sign in with Google to upload your design file.',
+            : 'Please sign in with Google to upload your design files.',
         );
         return;
       }
     }
 
-    const formData = new FormData();
-    formData.append('file', file);
-
+    const toUpload = fileList.slice(0, remainingSlots);
     setUploading(true);
     try {
-      const resp = await authFetch('/api/uploads/design', {
-        method: 'POST',
-        body: formData,
-      });
-      const json = await resp.json();
-      if (!resp.ok) {
-        throw new Error(json?.error || 'Upload failed');
+      const newlyUploaded: UploadedFileMeta[] = [];
+      for (const file of toUpload) {
+        const formData = new FormData();
+        formData.append('file', file);
+        const resp = await authFetch('/api/uploads/design', {
+          method: 'POST',
+          body: formData,
+        });
+        const json = await resp.json();
+        if (!resp.ok) {
+          throw new Error(json?.error || `Failed to upload ${file.name}`);
+        }
+        newlyUploaded.push({
+          fileName: json.fileName,
+          storedName: json.storedName,
+          fileUrl: json.fileUrl,
+          mimeType: json.mimeType,
+          fileSize: json.fileSize,
+        });
       }
-      setUploadedFile({
-        fileName: json.fileName,
-        storedName: json.storedName,
-        fileUrl: json.fileUrl,
-        mimeType: json.mimeType,
-        fileSize: json.fileSize,
-      });
+      setUploadedFiles((prev) => [...prev, ...newlyUploaded].slice(0, 10));
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'Failed to upload file.');
+      setUploadError(err instanceof Error ? err.message : 'Failed to upload file(s).');
     } finally {
       setUploading(false);
     }
@@ -138,18 +171,26 @@ export function ServiceOrderModal({
         }
       : product;
 
+    const specParts: string[] = [];
+    if (selectedOption) specParts.push(selectedOption.label);
+    if (selectedPaperType) specParts.push(`Paper: ${selectedPaperType}`);
+    if (selectedMaterial) specParts.push(`Material: ${selectedMaterial}`);
+    if (selectedSize) specParts.push(`Size: ${selectedSize}`);
+    if (selectedThickness) specParts.push(`Thickness: ${selectedThickness}`);
+    if (selectedFinishing) specParts.push(`Finish: ${selectedFinishing}`);
+    if (selectedColor) specParts.push(`Color: ${selectedColor}`);
     const cleanSpecs = specifications.trim();
-    const combinedSpecs = selectedOption
-      ? cleanSpecs
-        ? `${selectedOption.label} — ${cleanSpecs}`
-        : selectedOption.label
-      : cleanSpecs;
+    if (cleanSpecs) specParts.push(cleanSpecs);
+
+    const combinedSpecs = specParts.join(' · ').slice(0, 500);
+    const safeQty = Math.max(minOrderQty, Number(quantity) || minOrderQty);
 
     onAddToCart({
       product: finalProduct,
-      quantity: Math.max(1, quantity),
+      quantity: safeQty,
       specifications: combinedSpecs,
-      uploadedFile,
+      uploadedFile: uploadedFiles[0] || null,
+      uploadedFiles,
     });
     onClose();
   };
@@ -379,23 +420,31 @@ export function ServiceOrderModal({
             <div className="pink-card rounded-2xl p-4 flex items-center justify-between gap-4">
               <div>
                 <p className="text-sm font-semibold text-[#29232A]">Order Quantity</p>
-                <p className="text-xs text-[#89818A]">{effectiveUnitLabel}</p>
+                <p className="text-xs text-[#89818A]">
+                  {effectiveUnitLabel}
+                  {minOrderQty > 1 && (
+                    <span className="ml-1.5 inline-flex items-center px-2 py-0.5 rounded-full bg-[#FCE4EC] text-[#F43F78] text-[10px] font-semibold">
+                      Min. {minOrderQty}
+                    </span>
+                  )}
+                </p>
               </div>
               <div className="inline-flex items-center gap-2 bg-[#FFF9FC] border border-[#FCE4EC] rounded-full p-1">
                 <button
                   type="button"
-                  onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                  onClick={() => setQuantity((q) => Math.max(minOrderQty, q - 1))}
+                  disabled={quantity <= minOrderQty}
                   aria-label="Decrease quantity"
-                  className="w-9 h-9 rounded-full bg-white text-[#29232A] hover:bg-[#FCE4EC] flex items-center justify-center shadow-2xs transition-colors"
+                  className="w-9 h-9 rounded-full bg-white text-[#29232A] hover:bg-[#FCE4EC] disabled:opacity-40 flex items-center justify-center shadow-2xs transition-colors"
                 >
                   <Minus className="w-4 h-4" />
                 </button>
                 <input
                   type="number"
-                  min={1}
+                  min={minOrderQty}
                   max={10000}
                   value={quantity}
-                  onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
+                  onChange={(e) => setQuantity(Math.max(minOrderQty, Number(e.target.value) || minOrderQty))}
                   className="w-14 text-center text-sm font-semibold font-mono tabular-nums text-[#29232A] bg-transparent focus:outline-none"
                 />
                 <button
@@ -409,63 +458,227 @@ export function ServiceOrderModal({
               </div>
             </div>
 
-            {/* Printing Specifications */}
+            {/* Structured Printing Specifications */}
+            {(specOpts.paperTypes.length > 0 ||
+              specOpts.materials.length > 0 ||
+              specOpts.sizes.length > 0 ||
+              specOpts.thicknessOptions.length > 0 ||
+              specOpts.finishingOptions.length > 0) && (
+              <div className="pink-card rounded-2xl p-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 text-[#F43F78]" />
+                  <p className="text-sm font-semibold text-[#29232A]">Printing Specifications</p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {specOpts.paperTypes.length > 0 && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#89818A] mb-1">
+                        Paper Type
+                      </label>
+                      <select
+                        value={selectedPaperType}
+                        onChange={(e) => setSelectedPaperType(e.target.value)}
+                        className="w-full rounded-xl border border-[#FCE4EC] bg-[#FFF9FC] px-3 py-2 text-xs text-[#29232A] focus:outline-none focus:ring-2 focus:ring-[#F43F78]"
+                      >
+                        {specOpts.paperTypes.map((opt) => (
+                          <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  {specOpts.materials.length > 0 && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#89818A] mb-1">
+                        Material
+                      </label>
+                      <select
+                        value={selectedMaterial}
+                        onChange={(e) => setSelectedMaterial(e.target.value)}
+                        className="w-full rounded-xl border border-[#FCE4EC] bg-[#FFF9FC] px-3 py-2 text-xs text-[#29232A] focus:outline-none focus:ring-2 focus:ring-[#F43F78]"
+                      >
+                        {specOpts.materials.map((opt) => (
+                          <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  {specOpts.sizes.length > 0 && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#89818A] mb-1">
+                        Size
+                      </label>
+                      <select
+                        value={selectedSize}
+                        onChange={(e) => setSelectedSize(e.target.value)}
+                        className="w-full rounded-xl border border-[#FCE4EC] bg-[#FFF9FC] px-3 py-2 text-xs text-[#29232A] focus:outline-none focus:ring-2 focus:ring-[#F43F78]"
+                      >
+                        {specOpts.sizes.map((opt) => (
+                          <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  {specOpts.thicknessOptions.length > 0 && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#89818A] mb-1">
+                        Thickness / GSM
+                      </label>
+                      <select
+                        value={selectedThickness}
+                        onChange={(e) => setSelectedThickness(e.target.value)}
+                        className="w-full rounded-xl border border-[#FCE4EC] bg-[#FFF9FC] px-3 py-2 text-xs text-[#29232A] focus:outline-none focus:ring-2 focus:ring-[#F43F78]"
+                      >
+                        {specOpts.thicknessOptions.map((opt) => (
+                          <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  {specOpts.finishingOptions.length > 0 && (
+                    <div className="sm:col-span-2">
+                      <label className="block text-[11px] font-semibold text-[#89818A] mb-1">
+                        Finishing Option
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {specOpts.finishingOptions.map((opt) => {
+                          const active = selectedFinishing === opt;
+                          return (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => setSelectedFinishing(opt)}
+                              className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-all ${
+                                active
+                                  ? 'bg-[#FCE4EC] border-[#F43F78] text-[#F43F78]'
+                                  : 'bg-[#FFF9FC] border-[#FCE4EC] text-[#29232A] hover:border-[#F8A8C5]'
+                              }`}
+                            >
+                              {opt}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Color Selection */}
+            {specOpts.colorOptions.length > 0 && (
+              <div className="pink-card rounded-2xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Palette className="w-4 h-4 text-[#F43F78]" />
+                    <p className="text-sm font-semibold text-[#29232A]">Color Selection</p>
+                  </div>
+                  <span className="text-[11px] font-medium text-[#F43F78]">{selectedColor}</span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {specOpts.colorOptions.map((color) => {
+                    const active = selectedColor === color;
+                    const hex = getColorSwatchHex(color);
+                    return (
+                      <button
+                        key={color}
+                        type="button"
+                        onClick={() => setSelectedColor(color)}
+                        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium border transition-all ${
+                          active
+                            ? 'bg-[#FCE4EC] border-[#F43F78] text-[#29232A] font-semibold'
+                            : 'bg-[#FFF9FC] border-[#FCE4EC] text-[#29232A] hover:border-[#F8A8C5]'
+                        }`}
+                      >
+                        {hex && (
+                          <span
+                            className="w-3.5 h-3.5 rounded-full border border-[#29232A]/20 shrink-0"
+                            style={{ backgroundColor: hex }}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>{color}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Additional Printing Notes */}
             <div>
               <label
                 htmlFor="service-specs"
                 className="block text-xs font-semibold text-[#29232A] mb-1.5"
               >
-                Printing Specifications
+                Additional Instructions / Custom Text
               </label>
               <textarea
                 id="service-specs"
-                rows={3}
+                rows={2}
                 value={specifications}
                 onChange={(e) => setSpecifications(e.target.value)}
                 placeholder={
                   product.specHint ||
-                  'Specify size, paper finish, color preference, or custom layout text...'
+                  'Add layout notes, names, dates, or special cutting instructions...'
                 }
                 className="w-full rounded-2xl bg-white border border-[#FCE4EC] px-4 py-3 text-sm text-[#29232A] placeholder:text-[#89818A] focus:outline-none focus:ring-2 focus:ring-[#F43F78]"
               />
             </div>
 
-            {/* Upload Design or Document */}
+            {/* Multiple Design Uploads */}
             <div>
               <label className="block text-xs font-semibold text-[#29232A] mb-1">
-                Upload Design or Document{' '}
-                <span className="font-normal text-[#89818A]">(Optional)</span>
+                Upload Design Files{' '}
+                <span className="font-normal text-[#89818A]">
+                  (Optional · Up to 10 JPG, PNG, PDF files)
+                </span>
               </label>
               <p className="text-[11px] text-[#89818A] mb-2">
-                PDF, JPG, PNG, WEBP, SVG, AI, PSD, DOC, DOCX up to 15MB.
+                Select one or multiple JPG, PNG, PDF, WEBP, SVG, AI, PSD, DOC, DOCX files (up to 15MB each).
               </p>
 
-              {uploadedFile ? (
-                <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl border border-[#F8A8C5] bg-[#FCE4EC]/45">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <FileCheck2 className="w-5 h-5 text-[#F43F78] shrink-0" />
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold text-[#29232A] truncate">
-                        {uploadedFile.fileName}
-                      </p>
-                      <p className="text-[11px] text-[#89818A] tabular-nums">
-                        {(uploadedFile.fileSize / 1024).toFixed(1)} KB · Uploaded
-                      </p>
+              {uploadedFiles.length > 0 && (
+                <div className="space-y-2 mb-2.5">
+                  {uploadedFiles.map((file, idx) => (
+                    <div
+                      key={`${file.storedName}-${idx}`}
+                      className="flex items-center justify-between gap-3 p-3 rounded-2xl border border-[#F8A8C5] bg-[#FCE4EC]/40"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <FileCheck2 className="w-4 h-4 text-[#F43F78] shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-[#29232A] truncate">
+                            {file.fileName}
+                          </p>
+                          <p className="text-[10px] text-[#89818A] tabular-nums">
+                            {(file.fileSize / 1024).toFixed(1)} KB · Uploaded
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setUploadedFiles((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        aria-label={`Remove ${file.fileName}`}
+                        className="p-1.5 rounded-full bg-white text-[#F43F78] hover:bg-[#FCE4EC]"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setUploadedFile(null)}
-                    className="px-3 py-1 rounded-full bg-white text-xs font-medium text-[#F43F78]"
-                  >
-                    Remove
-                  </button>
+                  ))}
                 </div>
-              ) : (
-                <label className="flex flex-col items-center justify-center gap-1.5 border border-dashed border-[#F8A8C5] bg-white rounded-2xl p-5 cursor-pointer hover:bg-[#FCE4EC]/30 transition-colors">
+              )}
+
+              {uploadedFiles.length < 10 && (
+                <label className="flex flex-col items-center justify-center gap-1.5 border border-dashed border-[#F8A8C5] bg-white rounded-2xl p-4 cursor-pointer hover:bg-[#FCE4EC]/30 transition-colors">
                   <Upload className="w-5 h-5 text-[#F43F78]" />
                   <span className="text-xs font-semibold text-[#29232A]">
-                    {uploading ? 'Uploading securely...' : 'Tap to upload design or document'}
+                    {uploading
+                      ? 'Uploading securely...'
+                      : uploadedFiles.length > 0
+                        ? `Add more files (${uploadedFiles.length}/10 attached)`
+                        : 'Tap to upload design file(s) — JPG, PNG, PDF'}
                   </span>
                   {!user && (
                     <span className="text-[11px] text-[#89818A]">
@@ -474,6 +687,7 @@ export function ServiceOrderModal({
                   )}
                   <input
                     type="file"
+                    multiple
                     disabled={uploading}
                     accept=".jpg,.jpeg,.png,.webp,.pdf,.svg,.ai,.psd,.doc,.docx"
                     onChange={handleFileChange}

@@ -19,6 +19,12 @@ export type PaymentStatus =
   | 'PENDING'
   | 'FAILED';
 
+export type LayoutApprovalStatus =
+  | 'NONE'
+  | 'PENDING_APPROVAL'
+  | 'APPROVED'
+  | 'CHANGES_REQUESTED';
+
 export type PaymentMethod =
   | 'STORE_PICKUP'
   | 'COD'
@@ -94,6 +100,11 @@ export interface PriceOption {
   note?: string;
 }
 
+export interface BulkDiscountTier {
+  minQty: number;
+  discountPercent: number;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -111,6 +122,13 @@ export interface Product {
   priceOptions?: PriceOption[];
   importantNote?: string;
   sizeGuide?: string[];
+  minOrderQty?: number;
+  paperTypes?: string[];
+  materials?: string[];
+  sizes?: string[];
+  thicknessOptions?: string[];
+  finishingOptions?: string[];
+  colorOptions?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -124,12 +142,21 @@ export interface UploadedFileMeta {
   fileSize: number;
 }
 
+export interface OrderItemFileMeta {
+  fileId?: string;
+  fileName: string;
+  fileUrl: string;
+  mimeType?: string;
+  fileSize?: number;
+}
+
 export interface CartItem {
   cartItemId: string;
   product: Product;
   quantity: number;
   specifications: string;
   uploadedFile?: UploadedFileMeta | null;
+  uploadedFiles?: UploadedFileMeta[];
 }
 
 export interface OrderItemRecord {
@@ -146,6 +173,7 @@ export interface OrderItemRecord {
   fileId?: string;
   fileName?: string;
   fileUrl?: string;
+  files?: OrderItemFileMeta[];
 }
 
 export interface OrderRecord {
@@ -163,6 +191,16 @@ export interface OrderRecord {
   paymentStatus: PaymentStatus;
   orderStatus: OrderStatus;
   subtotal: number;
+  customLayoutRequested?: boolean;
+  designFee?: number;
+  rushOrderRequested?: boolean;
+  rushFee?: number;
+  bulkDiscountAmount?: number;
+  bulkDiscountPercent?: number;
+  customPriceOverride?: number;
+  customPriceReason?: string;
+  customPriceAdjustedBy?: string;
+  customPriceAdjustedAt?: unknown;
   discountAmount?: number;
   promoCode?: string;
   promoRedemptionId?: string;
@@ -171,14 +209,77 @@ export interface OrderRecord {
   deliveryFeeConfirmed?: boolean;
   totalAmount: number;
   itemCount: number;
+  generalFiles?: OrderItemFileMeta[];
   receiptUrl?: string;
   receiptFileName?: string;
   receiptMimeType?: string;
   paymentVerifiedNote?: string;
   customerNotification?: string;
+  draftUrl?: string;
+  draftFileName?: string;
+  draftMimeType?: string;
+  draftUploadedAt?: unknown;
+  proofVersion?: number;
+  layoutApprovalStatus?: LayoutApprovalStatus;
+  layoutAdminNote?: string;
+  layoutRevisionNote?: string;
+  layoutRespondedAt?: unknown;
+  confirmedPickupDate?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
   items?: OrderItemRecord[];
+}
+
+export interface ProofHistoryEntry {
+  id: string;
+  orderId: string;
+  userId: string;
+  action: 'DRAFT_UPLOADED' | 'APPROVED' | 'CHANGES_REQUESTED';
+  actorRole: 'ADMIN' | 'CUSTOMER';
+  actorName: string;
+  note?: string;
+  draftUrl?: string;
+  draftFileName?: string;
+  version: number;
+  createdAt?: unknown;
+}
+
+export type InventoryCategory =
+  | 'PAPER'
+  | 'INK'
+  | 'VINYL'
+  | 'LAMINATION'
+  | 'MERCH'
+  | 'PACKAGING'
+  | 'OTHER';
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  category: InventoryCategory;
+  sku?: string;
+  unit: string;
+  quantity: number;
+  lowStockThreshold: number;
+  unitCost?: number;
+  supplier?: string;
+  notes?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface StaffAccount {
+  id: string;
+  email: string;
+  name: string;
+  role: 'ADMIN' | 'STAFF';
+  permissions: string[];
+  active: boolean;
+  uid?: string;
+  notes?: string;
+  createdBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export interface OrderTrackingRecord {
@@ -265,6 +366,14 @@ export interface BusinessSettings {
   meetupEnabled?: boolean;
   jntEnabled?: boolean;
   freeDeliveryThreshold: number;
+  designFeeEnabled?: boolean;
+  designFeeAmount?: number;
+  designFeeLabel?: string;
+  rushOrderEnabled?: boolean;
+  rushOrderFee?: number;
+  rushOrderNote?: string;
+  bulkDiscountEnabled?: boolean;
+  bulkDiscountTiers?: BulkDiscountTier[];
   gcashEnabled: boolean;
   gcashNumber?: string;
   gcashAccountName?: string;

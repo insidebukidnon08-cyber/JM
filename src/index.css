@@ -24,6 +24,72 @@
   .font-mono {
     font-family: var(--font-mono);
   }
+
+  /* Universal silky-smooth frosted tap response for every button & file trigger */
+  button:not(:disabled),
+  label:has(> input[type="file"]:not(:disabled)) {
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+    transition:
+      transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 280ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      filter 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 220ms ease;
+    will-change: transform;
+  }
+
+  button:not(:disabled):active,
+  label:has(> input[type="file"]:not(:disabled)):active {
+    transform: scale(0.955) translateY(0.5px);
+    transition-duration: 110ms;
+  }
+
+  /* Apply delicate frosted glass finish to standard pill/rounded buttons without overriding card thumbnails */
+  button.rounded-full:not(.pink-btn-primary):not(:disabled),
+  label.rounded-full:not(.pink-btn-primary):has(> input[type="file"]:not(:disabled)) {
+    backdrop-filter: blur(14px) saturate(170%);
+    -webkit-backdrop-filter: blur(14px) saturate(170%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.85),
+      inset 0 -1px 0 rgba(244, 63, 120, 0.06),
+      0 6px 18px -10px rgba(41, 35, 42, 0.14);
+  }
+
+  button.rounded-full:not(.pink-btn-primary):not(:disabled):hover,
+  label.rounded-full:not(.pink-btn-primary):has(> input[type="file"]:not(:disabled)):hover {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.95),
+      inset 0 -1px 0 rgba(244, 63, 120, 0.12),
+      0 10px 24px -10px rgba(244, 63, 120, 0.24);
+    transform: translateY(-1px);
+  }
+
+  button.rounded-full:not(.pink-btn-primary):not(:disabled):active,
+  label.rounded-full:not(.pink-btn-primary):has(> input[type="file"]:not(:disabled)):active {
+    transform: scale(0.95) translateY(0.5px);
+    box-shadow:
+      inset 0 1px 3px rgba(41, 35, 42, 0.08),
+      0 2px 8px -4px rgba(244, 63, 120, 0.18);
+  }
+
+  button.rounded-xl:not(:disabled),
+  button.rounded-2xl:not(:disabled) {
+    backdrop-filter: blur(12px) saturate(155%);
+    -webkit-backdrop-filter: blur(12px) saturate(155%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.72),
+      0 4px 14px -8px rgba(41, 35, 42, 0.08);
+  }
+
+  button.rounded-xl:not(:disabled):hover,
+  button.rounded-2xl:not(:disabled):hover {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.9),
+      0 10px 22px -10px rgba(244, 63, 120, 0.2);
+  }
 }
 
 .tabular-nums {
@@ -31,26 +97,121 @@
 }
 
 .pink-card {
-  background-color: #FFFFFF;
-  border: 1px solid rgba(248, 168, 197, 0.28);
+  background-color: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(12px) saturate(150%);
+  -webkit-backdrop-filter: blur(12px) saturate(150%);
+  border: 1px solid rgba(248, 168, 197, 0.34);
   box-shadow: 0 12px 32px -14px rgba(244, 63, 120, 0.16), 0 4px 12px -4px rgba(41, 35, 42, 0.04);
 }
 
+/* Signature Frosted Pink Glass Primary Button */
 .pink-btn-primary {
-  background: linear-gradient(135deg, #F43F78 0%, #FB6294 60%, #FF7AA8 100%);
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(
+    135deg,
+    rgba(244, 63, 120, 0.86) 0%,
+    rgba(251, 98, 148, 0.82) 55%,
+    rgba(255, 122, 168, 0.84) 100%
+  );
   color: #FFFFFF;
-  box-shadow: 0 10px 24px -8px rgba(244, 63, 120, 0.48);
-  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms ease, filter 180ms ease;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  backdrop-filter: blur(16px) saturate(190%);
+  -webkit-backdrop-filter: blur(16px) saturate(190%);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -1px 0 rgba(190, 24, 93, 0.22),
+    0 10px 26px -8px rgba(244, 63, 120, 0.5);
+  transition:
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 240ms ease;
 }
 
-.pink-btn-primary:hover {
-  filter: brightness(1.04);
-  box-shadow: 0 14px 28px -8px rgba(244, 63, 120, 0.56);
+.pink-btn-primary::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.38) 0%,
+    rgba(255, 255, 255, 0.06) 46%,
+    rgba(255, 255, 255, 0) 60%
+  );
+  pointer-events: none;
+  border-radius: inherit;
+  transition: opacity 260ms ease, transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pink-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.04) saturate(1.05);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.68),
+    inset 0 -1px 0 rgba(190, 24, 93, 0.2),
+    0 16px 32px -8px rgba(244, 63, 120, 0.58);
+  transform: translateY(-1.5px);
+}
+
+.pink-btn-primary:active:not(:disabled) {
+  transform: scale(0.945) translateY(0.5px);
+  transition-duration: 110ms;
+  box-shadow:
+    inset 0 2px 6px rgba(157, 23, 77, 0.24),
+    0 4px 14px -4px rgba(244, 63, 120, 0.44);
+}
+
+.pink-btn-primary:active:not(:disabled)::before {
+  opacity: 0.65;
+}
+
+/* Frosted Glass Navigation Track & Pill Buttons */
+.glass-nav-track {
+  background: rgba(255, 255, 255, 0.58);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 8px 24px -12px rgba(244, 63, 120, 0.22),
+    0 2px 8px -2px rgba(41, 35, 42, 0.05);
+}
+
+.glass-nav-pill {
+  position: relative;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(14px) saturate(180%);
+  -webkit-backdrop-filter: blur(14px) saturate(180%);
+  color: #6B626D;
+  transition:
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 220ms ease;
+}
+
+.glass-nav-pill:hover {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(248, 168, 197, 0.65);
+  color: #29232A;
   transform: translateY(-1px);
 }
 
-.pink-btn-primary:active {
-  transform: scale(0.97);
+.glass-nav-pill-active {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(252, 228, 236, 0.78) 100%
+  );
+  border: 1px solid rgba(244, 63, 120, 0.32);
+  color: #F43F78;
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 6px 16px -6px rgba(244, 63, 120, 0.28);
 }
 
 @keyframes fadeSlideUp {
@@ -96,6 +257,30 @@
   animation: festiveFloat 4s ease-in-out infinite;
 }
 
+@keyframes cursiveGlow {
+  0%, 100% {
+    text-shadow:
+      0 0 8px rgba(255, 255, 255, 0.96),
+      0 0 18px rgba(244, 63, 120, 0.42),
+      0 0 30px rgba(248, 168, 197, 0.6),
+      0 2px 6px rgba(190, 24, 93, 0.2);
+  }
+  50% {
+    text-shadow:
+      0 0 12px rgba(255, 255, 255, 1),
+      0 0 26px rgba(244, 63, 120, 0.6),
+      0 0 42px rgba(248, 168, 197, 0.8),
+      0 2px 8px rgba(190, 24, 93, 0.28);
+  }
+}
+
+.hero-cursive-glow {
+  font-family: 'Dancing Script', cursive;
+  font-weight: 700;
+  color: #D81B60;
+  animation: cursiveGlow 3.6s ease-in-out infinite;
+}
+
 /* Hide horizontal scrollbar on mobile category strip */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
@@ -111,11 +296,19 @@
   }
   .animate-fade-slide-up,
   .animate-toast-pop,
-  .animate-festive-float {
+  .animate-festive-float,
+  .hero-cursive-glow {
     animation: none;
   }
+  button:not(:disabled),
+  button:not(:disabled):hover,
+  button:not(:disabled):active,
   .pink-btn-primary:hover,
-  .pink-btn-primary:active {
-    transform: none;
+  .pink-btn-primary:active,
+  .glass-nav-pill:hover,
+  .glass-nav-pill:active,
+  label:has(> input[type="file"]:not(:disabled)):active {
+    transform: none !important;
+    transition: none !important;
   }
 }

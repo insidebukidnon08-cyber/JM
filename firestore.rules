@@ -10,6 +10,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidStaffId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_.@+\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -23,18 +27,43 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn();
     }
 
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isAdmin() {
+    function hasEmailToken() {
+      return isSignedIn() && ('email' in request.auth.token) && request.auth.token.email is string;
+    }
+
+    function isOwnerAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email.lower() == 'mjay63510@gmail.com' ||
+        (hasEmailToken() && request.auth.token.email.lower() == 'mjay63510@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
+    }
+
+    function isStaffMember() {
+      return isVerifiedUser() && hasEmailToken()
+        && exists(/databases/$(database)/documents/staff_accounts/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/staff_accounts/$(request.auth.token.email.lower())).data.active == true;
+    }
+
+    function isAdmin() {
+      return isOwnerAdmin() || isStaffMember();
+    }
+
+    function canManageStaff() {
+      return isOwnerAdmin() || (
+        isStaffMember() &&
+        'staff' in get(/databases/$(database)/documents/staff_accounts/$(request.auth.token.email.lower())).data.permissions
+      );
+    }
+
+    function isValidStringList(val, maxItems) {
+      return val is list && val.size() <= maxItems && (val.size() == 0 || val[0] is string);
     }
 
     function isValidUser(data) {
@@ -71,7 +100,12 @@ service cloud.firestore {
 
     function isValidProduct(data) {
       return data.keys().hasAll(['name', 'slug', 'categoryId', 'categoryName', 'description', 'basePrice', 'unitLabel', 'popular', 'active', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['name', 'slug', 'categoryId', 'categoryName', 'description', 'basePrice', 'unitLabel', 'imageUrl', 'turnaround', 'specHint', 'importantNote', 'priceOptions', 'sizeGuide', 'popular', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'name', 'slug', 'categoryId', 'categoryName', 'description', 'basePrice', 'unitLabel',
+          'imageUrl', 'turnaround', 'specHint', 'importantNote', 'priceOptions', 'sizeGuide',
+          'minOrderQty', 'paperTypes', 'materials', 'sizes', 'thicknessOptions', 'finishingOptions', 'colorOptions',
+          'popular', 'active', 'createdAt', 'updatedAt'
+        ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.slug is string && data.slug.size() >= 1 && data.slug.size() <= 120 && data.slug.matches('^[a-z0-9-]+$')
         && data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 128
@@ -84,7 +118,14 @@ service cloud.firestore {
         && (!('specHint' in data) || (data.specHint is string && data.specHint.size() <= 200))
         && (!('importantNote' in data) || (data.importantNote is string && data.importantNote.size() <= 400))
         && (!('priceOptions' in data) || (data.priceOptions is list && data.priceOptions.size() <= 50 && (data.priceOptions.size() == 0 || data.priceOptions[0] is map)))
-        && (!('sizeGuide' in data) || (data.sizeGuide is list && data.sizeGuide.size() <= 30 && (data.sizeGuide.size() == 0 || data.sizeGuide[0] is string)))
+        && (!('sizeGuide' in data) || isValidStringList(data.sizeGuide, 30))
+        && (!('minOrderQty' in data) || (data.minOrderQty is number && data.minOrderQty >= 1 && data.minOrderQty <= 100000))
+        && (!('paperTypes' in data) || isValidStringList(data.paperTypes, 20))
+        && (!('materials' in data) || isValidStringList(data.materials, 20))
+        && (!('sizes' in data) || isValidStringList(data.sizes, 20))
+        && (!('thicknessOptions' in data) || isValidStringList(data.thicknessOptions, 20))
+        && (!('finishingOptions' in data) || isValidStringList(data.finishingOptions, 20))
+        && (!('colorOptions' in data) || isValidStringList(data.colorOptions, 20))
         && data.popular is bool
         && data.active is bool
         && data.createdAt is timestamp
@@ -100,9 +141,16 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'orderCode', 'userId', 'customerName', 'customerPhone', 'customerEmail',
           'fulfillmentType', 'deliveryOption', 'deliveryAddress', 'orderNotes', 'paymentMethod',
-          'paymentStatus', 'orderStatus', 'subtotal', 'discountAmount', 'promoCode', 'promoRedemptionId',
+          'paymentStatus', 'orderStatus', 'subtotal',
+          'customLayoutRequested', 'designFee', 'rushOrderRequested', 'rushFee',
+          'bulkDiscountAmount', 'bulkDiscountPercent',
+          'customPriceOverride', 'customPriceReason', 'customPriceAdjustedBy', 'customPriceAdjustedAt',
+          'discountAmount', 'promoCode', 'promoRedemptionId',
           'fbFollowConfirmed', 'deliveryFee', 'deliveryFeeConfirmed', 'totalAmount',
-          'itemCount', 'receiptUrl', 'receiptFileName', 'receiptMimeType', 'paymentVerifiedNote', 'customerNotification',
+          'itemCount', 'generalFiles', 'receiptUrl', 'receiptFileName', 'receiptMimeType', 'paymentVerifiedNote', 'customerNotification',
+          'draftUrl', 'draftFileName', 'draftMimeType', 'draftUploadedAt', 'proofVersion',
+          'layoutApprovalStatus', 'layoutAdminNote', 'layoutRevisionNote', 'layoutRespondedAt',
+          'confirmedPickupDate',
           'createdAt', 'updatedAt'
         ])
         && data.orderCode is string && data.orderCode.size() >= 4 && data.orderCode.size() <= 32
@@ -123,6 +171,16 @@ service cloud.firestore {
           'READY FOR PICKUP', 'OUT FOR DELIVERY', 'COMPLETED', 'CANCELLED'
         ]
         && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 10000000
+        && (!('customLayoutRequested' in data) || data.customLayoutRequested is bool)
+        && (!('designFee' in data) || (data.designFee is number && data.designFee >= 0 && data.designFee <= 100000))
+        && (!('rushOrderRequested' in data) || data.rushOrderRequested is bool)
+        && (!('rushFee' in data) || (data.rushFee is number && data.rushFee >= 0 && data.rushFee <= 100000))
+        && (!('bulkDiscountAmount' in data) || (data.bulkDiscountAmount is number && data.bulkDiscountAmount >= 0 && data.bulkDiscountAmount <= 10000000))
+        && (!('bulkDiscountPercent' in data) || (data.bulkDiscountPercent is number && data.bulkDiscountPercent >= 0 && data.bulkDiscountPercent <= 80))
+        && (!('customPriceOverride' in data) || (data.customPriceOverride is number && data.customPriceOverride >= 0 && data.customPriceOverride <= 10000000))
+        && (!('customPriceReason' in data) || (data.customPriceReason is string && data.customPriceReason.size() <= 300))
+        && (!('customPriceAdjustedBy' in data) || (data.customPriceAdjustedBy is string && data.customPriceAdjustedBy.size() <= 160))
+        && (!('customPriceAdjustedAt' in data) || data.customPriceAdjustedAt is timestamp)
         && (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 10000000))
         && (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 40))
         && (!('promoRedemptionId' in data) || (data.promoRedemptionId is string && data.promoRedemptionId.size() <= 128))
@@ -131,18 +189,29 @@ service cloud.firestore {
         && (!('deliveryFeeConfirmed' in data) || data.deliveryFeeConfirmed is bool)
         && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 10000000
         && data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 10000
+        && (!('generalFiles' in data) || (data.generalFiles is list && data.generalFiles.size() <= 10 && (data.generalFiles.size() == 0 || data.generalFiles[0] is map)))
         && (!('receiptUrl' in data) || (data.receiptUrl is string && data.receiptUrl.size() <= 500))
         && (!('receiptFileName' in data) || (data.receiptFileName is string && data.receiptFileName.size() <= 200))
         && (!('receiptMimeType' in data) || (data.receiptMimeType is string && data.receiptMimeType.size() <= 120))
         && (!('paymentVerifiedNote' in data) || (data.paymentVerifiedNote is string && data.paymentVerifiedNote.size() <= 400))
         && (!('customerNotification' in data) || (data.customerNotification is string && data.customerNotification.size() <= 400))
+        && (!('draftUrl' in data) || (data.draftUrl is string && data.draftUrl.size() <= 500))
+        && (!('draftFileName' in data) || (data.draftFileName is string && data.draftFileName.size() <= 200))
+        && (!('draftMimeType' in data) || (data.draftMimeType is string && data.draftMimeType.size() <= 120))
+        && (!('draftUploadedAt' in data) || data.draftUploadedAt is timestamp)
+        && (!('proofVersion' in data) || (data.proofVersion is number && data.proofVersion >= 0 && data.proofVersion <= 1000))
+        && (!('layoutApprovalStatus' in data) || data.layoutApprovalStatus in ['NONE', 'PENDING_APPROVAL', 'APPROVED', 'CHANGES_REQUESTED'])
+        && (!('layoutAdminNote' in data) || (data.layoutAdminNote is string && data.layoutAdminNote.size() <= 400))
+        && (!('layoutRevisionNote' in data) || (data.layoutRevisionNote is string && data.layoutRevisionNote.size() <= 600))
+        && (!('layoutRespondedAt' in data) || data.layoutRespondedAt is timestamp)
+        && (!('confirmedPickupDate' in data) || (data.confirmedPickupDate is string && data.confirmedPickupDate.size() <= 32 && data.confirmedPickupDate.matches('^([0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2})?)?$')))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidOrderItem(data) {
       return data.keys().hasAll(['orderId', 'userId', 'productId', 'productName', 'categoryName', 'unitPrice', 'quantity', 'lineTotal'])
-        && data.keys().hasOnly(['orderId', 'userId', 'productId', 'productName', 'categoryName', 'unitPrice', 'quantity', 'lineTotal', 'specifications', 'fileId', 'fileName', 'fileUrl'])
+        && data.keys().hasOnly(['orderId', 'userId', 'productId', 'productName', 'categoryName', 'unitPrice', 'quantity', 'lineTotal', 'specifications', 'fileId', 'fileName', 'fileUrl', 'files'])
         && data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128
         && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
         && data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128
@@ -154,7 +223,54 @@ service cloud.firestore {
         && (!('specifications' in data) || (data.specifications is string && data.specifications.size() <= 500))
         && (!('fileId' in data) || (data.fileId is string && data.fileId.size() <= 128))
         && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 200))
-        && (!('fileUrl' in data) || (data.fileUrl is string && data.fileUrl.size() <= 500));
+        && (!('fileUrl' in data) || (data.fileUrl is string && data.fileUrl.size() <= 500))
+        && (!('files' in data) || (data.files is list && data.files.size() <= 10 && (data.files.size() == 0 || data.files[0] is map)));
+    }
+
+    function isValidProofHistory(data) {
+      return data.keys().hasAll(['orderId', 'userId', 'action', 'actorRole', 'actorName', 'version', 'createdAt'])
+        && data.keys().hasOnly(['orderId', 'userId', 'action', 'actorRole', 'actorName', 'note', 'draftUrl', 'draftFileName', 'version', 'createdAt'])
+        && data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.action in ['DRAFT_UPLOADED', 'APPROVED', 'CHANGES_REQUESTED']
+        && data.actorRole in ['ADMIN', 'CUSTOMER']
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 160
+        && (!('note' in data) || (data.note is string && data.note.size() <= 600))
+        && (!('draftUrl' in data) || (data.draftUrl is string && data.draftUrl.size() <= 500))
+        && (!('draftFileName' in data) || (data.draftFileName is string && data.draftFileName.size() <= 200))
+        && data.version is number && data.version >= 1 && data.version <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidInventoryItem(data) {
+      return data.keys().hasAll(['name', 'category', 'unit', 'quantity', 'lowStockThreshold', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'category', 'sku', 'unit', 'quantity', 'lowStockThreshold', 'unitCost', 'supplier', 'notes', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category in ['PAPER', 'INK', 'VINYL', 'LAMINATION', 'MERCH', 'PACKAGING', 'OTHER']
+        && (!('sku' in data) || (data.sku is string && data.sku.size() <= 60))
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40
+        && data.quantity is number && data.quantity >= 0 && data.quantity <= 10000000
+        && data.lowStockThreshold is number && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 1000000
+        && (!('unitCost' in data) || (data.unitCost is number && data.unitCost >= 0 && data.unitCost <= 10000000))
+        && (!('supplier' in data) || (data.supplier is string && data.supplier.size() <= 120))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffAccount(data) {
+      return data.keys().hasAll(['email', 'name', 'role', 'permissions', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'name', 'role', 'permissions', 'active', 'uid', 'notes', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.role in ['ADMIN', 'STAFF']
+        && isValidStringList(data.permissions, 20)
+        && data.active is bool
+        && (!('uid' in data) || (data.uid is string && data.uid.size() <= 128))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 160))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidOrderTracking(data) {
@@ -234,6 +350,9 @@ service cloud.firestore {
           'businessName', 'tagline', 'logoUrl', 'contactNumber', 'email', 'facebookPage', 'businessAddress', 'businessHours',
           'pickupEnabled', 'pickupLocation', 'pickupMapUrl',
           'deliveryEnabled', 'deliveryFee', 'dominorogFee', 'bacusanonFee', 'localDeliveryFee', 'meetupEnabled', 'jntEnabled', 'freeDeliveryThreshold',
+          'designFeeEnabled', 'designFeeAmount', 'designFeeLabel',
+          'rushOrderEnabled', 'rushOrderFee', 'rushOrderNote',
+          'bulkDiscountEnabled', 'bulkDiscountTiers',
           'gcashEnabled', 'gcashNumber', 'gcashAccountName', 'maribankEnabled', 'maribankNumber', 'maribankAccountName',
           'messengerName', 'messengerUrl', 'codEnabled',
           'studioRatesEyebrow', 'studioRatesTitle', 'studioRatesSubtitle', 'studioRatesPdfUrl', 'photoSizeGuide',
@@ -258,6 +377,14 @@ service cloud.firestore {
         && (!('meetupEnabled' in data) || data.meetupEnabled is bool)
         && (!('jntEnabled' in data) || data.jntEnabled is bool)
         && data.freeDeliveryThreshold is number && data.freeDeliveryThreshold >= 0 && data.freeDeliveryThreshold <= 1000000
+        && (!('designFeeEnabled' in data) || data.designFeeEnabled is bool)
+        && (!('designFeeAmount' in data) || (data.designFeeAmount is number && data.designFeeAmount >= 0 && data.designFeeAmount <= 100000))
+        && (!('designFeeLabel' in data) || (data.designFeeLabel is string && data.designFeeLabel.size() <= 200))
+        && (!('rushOrderEnabled' in data) || data.rushOrderEnabled is bool)
+        && (!('rushOrderFee' in data) || (data.rushOrderFee is number && data.rushOrderFee >= 0 && data.rushOrderFee <= 100000))
+        && (!('rushOrderNote' in data) || (data.rushOrderNote is string && data.rushOrderNote.size() <= 200))
+        && (!('bulkDiscountEnabled' in data) || data.bulkDiscountEnabled is bool)
+        && (!('bulkDiscountTiers' in data) || (data.bulkDiscountTiers is list && data.bulkDiscountTiers.size() <= 10 && (data.bulkDiscountTiers.size() == 0 || data.bulkDiscountTiers[0] is map)))
         && data.gcashEnabled is bool
         && (!('gcashNumber' in data) || (data.gcashNumber is string && data.gcashNumber.size() <= 40))
         && (!('gcashAccountName' in data) || (data.gcashAccountName is string && data.gcashAccountName.size() <= 120))
@@ -271,7 +398,7 @@ service cloud.firestore {
         && (!('studioRatesTitle' in data) || (data.studioRatesTitle is string && data.studioRatesTitle.size() <= 160))
         && (!('studioRatesSubtitle' in data) || (data.studioRatesSubtitle is string && data.studioRatesSubtitle.size() <= 400))
         && (!('studioRatesPdfUrl' in data) || (data.studioRatesPdfUrl is string && data.studioRatesPdfUrl.size() <= 500))
-        && (!('photoSizeGuide' in data) || (data.photoSizeGuide is list && data.photoSizeGuide.size() <= 30 && (data.photoSizeGuide.size() == 0 || data.photoSizeGuide[0] is string)))
+        && (!('photoSizeGuide' in data) || isValidStringList(data.photoSizeGuide, 30))
         && data.updatedAt is timestamp;
     }
 
@@ -290,11 +417,38 @@ service cloud.firestore {
     }
 
     match /admins/{adminId} {
-      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isOwnerAdmin());
+      allow list: if isOwnerAdmin();
+      allow create: if isValidId(adminId) && isOwnerAdmin() && isValidAdmin(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(adminId) && isOwnerAdmin() && isValidAdmin(incoming()) && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(adminId) && isOwnerAdmin();
+    }
+
+    match /staff_accounts/{staffEmail} {
+      allow get: if isValidStaffId(staffEmail) && (
+        canManageStaff() ||
+        (hasEmailToken() && request.auth.token.email.lower() == staffEmail)
+      );
       allow list: if isAdmin();
-      allow create: if isValidId(adminId) && isAdmin() && isValidAdmin(incoming()) && incoming().createdAt == request.time;
-      allow update: if isValidId(adminId) && isAdmin() && isValidAdmin(incoming()) && incoming().createdAt == existing().createdAt;
-      allow delete: if isValidId(adminId) && isAdmin();
+      allow create: if isValidStaffId(staffEmail) && canManageStaff() && isValidStaffAccount(incoming())
+        && incoming().email.lower() == staffEmail
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidStaffId(staffEmail) && canManageStaff() && isValidStaffAccount(incoming())
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidStaffId(staffEmail) && canManageStaff();
+    }
+
+    match /inventory/{itemId} {
+      allow get: if isValidId(itemId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(itemId) && isAdmin() && isValidInventoryItem(incoming())
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(itemId) && isAdmin() && isValidInventoryItem(incoming())
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(itemId) && isAdmin();
     }
 
     match /categories/{categoryId} {
@@ -332,7 +486,17 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          (
+            isAdmin() && (
+              !(incoming().orderStatus in ['PRINTING', 'READY FOR PICKUP', 'OUT FOR DELIVERY']) ||
+              !(
+                (('customLayoutRequested' in existing()) && existing().customLayoutRequested == true) ||
+                (('draftUrl' in existing()) && existing().draftUrl.size() > 0) ||
+                (('layoutApprovalStatus' in existing()) && existing().layoutApprovalStatus in ['PENDING_APPROVAL', 'CHANGES_REQUESTED'])
+              ) ||
+              (('layoutApprovalStatus' in existing()) && existing().layoutApprovalStatus == 'APPROVED' && incoming().layoutApprovalStatus == 'APPROVED')
+            )
+          ) ||
           (
             existing().userId == request.auth.uid
             && existing().orderStatus != 'COMPLETED'
@@ -347,6 +511,11 @@ service cloud.firestore {
               (incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'updatedAt'])
                 && incoming().orderStatus == 'CANCELLED'
                 && existing().orderStatus in ['PENDING', 'PENDING VERIFICATION'])
+              ||
+              (incoming().diff(existing()).affectedKeys().hasOnly(['layoutApprovalStatus', 'layoutRevisionNote', 'layoutRespondedAt', 'updatedAt'])
+                && ('draftUrl' in existing()) && existing().draftUrl.size() > 0
+                && incoming().layoutApprovalStatus in ['APPROVED', 'CHANGES_REQUESTED']
+                && incoming().layoutRespondedAt == request.time)
             )
           )
         );
@@ -363,6 +532,27 @@ service cloud.firestore {
           && incoming().userId == request.auth.uid
           && existsAfter(/databases/$(database)/documents/orders/$(orderId));
         allow update, delete: if isValidId(orderId) && isValidId(itemId) && isAdmin();
+      }
+
+      match /proof_history/{entryId} {
+        allow get: if isValidId(orderId) && isValidId(entryId) && isSignedIn()
+          && (get(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid || isAdmin());
+        allow list: if isValidId(orderId) && isSignedIn()
+          && (get(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid || isAdmin());
+        allow create: if isValidId(orderId) && isValidId(entryId) && isVerifiedUser()
+          && isValidProofHistory(incoming())
+          && incoming().orderId == orderId
+          && incoming().createdAt == request.time
+          && (
+            (isAdmin() && incoming().actorRole == 'ADMIN') ||
+            (
+              incoming().userId == request.auth.uid
+              && get(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid
+              && incoming().actorRole == 'CUSTOMER'
+              && incoming().action in ['APPROVED', 'CHANGES_REQUESTED']
+            )
+          );
+        allow update, delete: if false;
       }
     }
 

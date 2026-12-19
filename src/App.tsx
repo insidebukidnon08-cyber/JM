@@ -1,19 +1,23 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, CheckCircle2, MessageCircle, ShoppingBag, Sparkles } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, Check, CheckCircle2, Download, MessageCircle, Printer, ShoppingBag } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { auth, testConnection } from './lib/firebase';
 import {
   fetchCategories,
   fetchProducts,
   fetchPublicSettings,
+  formatFirestoreDate,
+  formatPhp,
+  subscribeToCustomerOrders,
 } from './lib/firestoreStore';
+import { downloadReceiptImage, type ReceiptData } from './lib/receiptDownload';
 import {
   DEFAULT_BUSINESS_SETTINGS,
   DEFAULT_CATEGORIES,
   DEFAULT_PRODUCTS,
 } from './data/seedCatalog';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { Navbar, type ActiveRoute } from './components/Navbar';
+import { Navbar, type ActiveRoute, type ClientNotificationItem } from './components/Navbar';
 import { StorefrontView } from './components/StorefrontView';
 import { ServiceOrderModal } from './components/ServiceOrderModal';
 import { CartDrawer } from './components/CartDrawer';
@@ -26,6 +30,8 @@ import {
   type CartItem,
   type Category,
   type DeliveryOption,
+  type OrderItemRecord,
+  type OrderRecord,
   type PaymentMethod,
   type Product,
   type PublicPromoBannerInfo,
@@ -68,11 +74,7 @@ function MainApp() {
   const [checkoutOpen, setCheckoutOpen] = useState(false);
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [confirmationOrder, setConfirmationOrder] = useState<{
-    orderCode: string;
-    paymentMethod: PaymentMethod;
-    deliveryOption: DeliveryOption;
-  } | null>(null);
+  const [confirmationOrder, setConfirmationOrder] = useState<ReceiptData | null>(null);
 
   const [bannerNotice, setBannerNotice] = useState<{
     type: 'success' | 'error';
@@ -80,7 +82,10 @@ function MainApp() {
     detail: string;
     orderCode?: string;
   } | null>(null);
-  const [lastOrderCode, setLastOrderCode] = useState('');
+
+  const [clientOrders, setClientOrders] = useState<OrderRecord[]>([]);
+  const [readNotifIds, setReadNotifIds] = useState<string[]>([]);
+  const prevOrderSigsRef = useRef<Record<string, string>>({});
 
   useEffect(() => {
     testConnection();
@@ -89,6 +94,61 @@ function MainApp() {
     });
     return unsubscribe;
   }, []);
+
+  useEffect(() => {
+    if (!user) {
+      setClientOrders([]);
+      setReadNotifIds([]);
+      prevOrderSigsRef.current = {};
+      return;
+    }
+
+    try {
+      const saved = localStorage.getItem(`jms_client_notif_read_${user.uid}`);
+      setReadNotifIds(saved ? (JSON.parse(saved) as string[]) : []);
+    } catch {
+      setReadNotifIds([]);
+    }
+
+    const unsubscribe = subscribeToCustomerOrders(
+      user.uid,
+      (liveOrders, changedOrders, isInitial) => {
+        setClientOrders(liveOrders);
+        if (isInitial) {
+          const sigs: Record<string, string> = {};
+          for (const o of liveOrders) {
+            sigs[o.id] = `${o.orderStatus}|${o.paymentStatus}|${o.layoutApprovalStatus || ''}|${o.confirmedPickupDate || ''}|${o.customPriceOverride ?? ''}|${o.customerNotification || ''}`;
+          }
+          prevOrderSigsRef.current = sigs;
+          return;
+        }
+
+        for (const o of changedOrders) {
+          const nextSig = `${o.orderStatus}|${o.paymentStatus}|${o.layoutApprovalStatus || ''}|${o.confirmedPickupDate || ''}|${o.customPriceOverride ?? ''}|${o.customerNotification || ''}`;
+          const prevSig = prevOrderSigsRef.current[o.id];
+          prevOrderSigsRef.current[o.id] = nextSig;
+          if (prevSig && prevSig !== nextSig) {
+            const msg =
+              o.layoutApprovalStatus === 'PENDING_APPROVAL' && o.draftUrl
+                ? `${o.orderCode}: Draft ready for your approval`
+                : o.orderStatus === 'READY FOR PICKUP'
+                  ? `${o.orderCode} is Ready for Pickup!`
+                  : o.paymentStatus === 'PAID' && !prevSig.includes('|PAID|')
+                    ? `${o.orderCode}: Payment verified`
+                    : `${o.orderCode} updated: ${o.orderStatus}`;
+            setToastMsg(msg);
+            setTimeout(() => {
+              setToastMsg((curr) => (curr === msg ? null : curr));
+            }, 4200);
+          }
+        }
+      },
+      (err) => {
+        console.warn('Order notifications listener unavailable:', err);
+      },
+    );
+    return unsubscribe;
+  }, [user]);
 
   useEffect(() => {
     try {
@@ -171,13 +231,21 @@ function MainApp() {
     quantity: number;
     specifications: string;
     uploadedFile?: UploadedFileMeta | null;
+    uploadedFiles?: UploadedFileMeta[];
   }) => {
+    const files =
+      params.uploadedFiles && params.uploadedFiles.length > 0
+        ? params.uploadedFiles
+        : params.uploadedFile
+          ? [params.uploadedFile]
+          : [];
     const newItem: CartItem = {
       cartItemId: `${params.product.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       product: params.product,
       quantity: params.quantity,
       specifications: params.specifications,
-      uploadedFile: params.uploadedFile || null,
+      uploadedFile: files[0] || null,
+      uploadedFiles: files,
     };
     setCart((prev) => [...prev, newItem]);
     showToast(`Added ${params.product.name} to your bag`);
@@ -185,15 +253,17 @@ function MainApp() {
   };
 
   const handleQuickAddToCart = (product: Product) => {
+    const moq = Math.max(1, Math.floor(Number(product.minOrderQty || 1)));
     const newItem: CartItem = {
       cartItemId: `${product.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       product,
-      quantity: 1,
+      quantity: moq,
       specifications: '',
       uploadedFile: null,
+      uploadedFiles: [],
     };
     setCart((prev) => [...prev, newItem]);
-    showToast(`Added ${product.name} to your bag`);
+    showToast(`Added ${product.name}${moq > 1 ? ` (×${moq} min.)` : ''} to your bag`);
   };
 
   const handleOrderCreated = (result: {
@@ -201,17 +271,207 @@ function MainApp() {
     orderCode: string;
     paymentMethod: PaymentMethod;
     deliveryOption: DeliveryOption;
+    customerName: string;
+    subtotal: number;
+    designFee?: number;
+    rushFee?: number;
+    bulkDiscountAmount?: number;
+    bulkDiscountPercent?: number;
+    discountAmount: number;
+    deliveryFee: number;
+    totalAmount: number;
+    items: CartItem[];
   }) => {
     setCart([]);
     setCheckoutOpen(false);
     setCartOpen(false);
-    setLastOrderCode(result.orderCode);
     setConfirmationOrder({
       orderCode: result.orderCode,
       paymentMethod: result.paymentMethod,
       deliveryOption: result.deliveryOption,
+      customerName: result.customerName,
+      subtotal: result.subtotal,
+      designFee: result.designFee,
+      rushFee: result.rushFee,
+      bulkDiscountAmount: result.bulkDiscountAmount,
+      bulkDiscountPercent: result.bulkDiscountPercent,
+      discountAmount: result.discountAmount,
+      deliveryFee: result.deliveryFee,
+      totalAmount: result.totalAmount,
+      items: result.items,
+      createdAt: new Date().toLocaleString('en-PH', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      }),
     });
-    setActiveRoute('track');
+    setActiveRoute('orders');
+  };
+
+  const readNotifSet = useMemo(() => new Set(readNotifIds), [readNotifIds]);
+
+  const clientNotifications = useMemo<ClientNotificationItem[]>(() => {
+    const items: ClientNotificationItem[] = [];
+    for (const o of clientOrders.slice(0, 20)) {
+      const timeLabel = formatFirestoreDate(o.updatedAt || o.createdAt);
+
+      if (o.layoutApprovalStatus === 'PENDING_APPROVAL' && o.draftUrl) {
+        const id = `proof-${o.id}-v${o.proofVersion || 1}`;
+        items.push({
+          id,
+          orderCode: o.orderCode,
+          kind: 'proof',
+          tone: 'sky',
+          title: 'Digital proof ready to review',
+          message: `Preview your layout draft (v${o.proofVersion || 1}) and approve it or request changes before printing.`,
+          timeLabel,
+          unread: !readNotifSet.has(id),
+          targetRoute: 'orders',
+        });
+      }
+
+      if (typeof o.customPriceOverride === 'number') {
+        const id = `quote-${o.id}-${o.customPriceOverride}`;
+        items.push({
+          id,
+          orderCode: o.orderCode,
+          kind: 'quote',
+          tone: 'purple',
+          title: `Custom price confirmed: ${formatPhp(o.customPriceOverride)}`,
+          message: o.customPriceReason || 'Your custom quote has been applied. You may now proceed with payment.',
+          timeLabel,
+          unread: !readNotifSet.has(id),
+          targetRoute: 'orders',
+        });
+      }
+
+      if (o.paymentStatus === 'REJECTED') {
+        const id = `pay-${o.id}-REJECTED`;
+        items.push({
+          id,
+          orderCode: o.orderCode,
+          kind: 'payment',
+          tone: 'red',
+          title: 'Payment receipt needs re-upload',
+          message: o.paymentVerifiedNote || 'Please open My Orders to upload a clearer payment receipt.',
+          timeLabel,
+          unread: !readNotifSet.has(id),
+          targetRoute: 'orders',
+        });
+      } else if (o.paymentStatus === 'PAID') {
+        const id = `pay-${o.id}-PAID`;
+        items.push({
+          id,
+          orderCode: o.orderCode,
+          kind: 'payment',
+          tone: 'emerald',
+          title: 'Payment verified',
+          message: `Your payment of ${formatPhp(o.totalAmount)} has been confirmed.`,
+          timeLabel,
+          unread: !readNotifSet.has(id),
+          targetRoute: 'orders',
+        });
+      }
+
+      if (o.confirmedPickupDate) {
+        const id = `pickup-${o.id}-${o.confirmedPickupDate}`;
+        items.push({
+          id,
+          orderCode: o.orderCode,
+          kind: 'pickup',
+          tone: 'emerald',
+          title: 'Pickup schedule confirmed',
+          message: `Confirmed pickup: ${o.confirmedPickupDate.replace('T', ' ')}`,
+          timeLabel,
+          unread: !readNotifSet.has(id),
+          targetRoute: 'orders',
+        });
+      }
+
+      const statusId = `status-${o.id}-${o.orderStatus}`;
+      const statusTone: ClientNotificationItem['tone'] =
+        o.orderStatus === 'READY FOR PICKUP' || o.orderStatus === 'COMPLETED'
+          ? 'emerald'
+          : o.orderStatus === 'CANCELLED'
+            ? 'red'
+            : o.orderStatus === 'PRINTING' || o.orderStatus === 'OUT FOR DELIVERY'
+              ? 'sky'
+              : o.orderStatus === 'PENDING VERIFICATION'
+                ? 'amber'
+                : 'pink';
+      const statusTitle =
+        o.orderStatus === 'READY FOR PICKUP'
+          ? 'Order ready for pickup!'
+          : o.orderStatus === 'OUT FOR DELIVERY'
+            ? 'Order is out for delivery'
+            : o.orderStatus === 'PRINTING'
+              ? 'Your order is now printing'
+              : o.orderStatus === 'COMPLETED'
+                ? 'Order completed'
+                : o.orderStatus === 'CANCELLED'
+                  ? 'Order cancelled'
+                  : `Order status: ${o.orderStatus}`;
+      items.push({
+        id: statusId,
+        orderCode: o.orderCode,
+        kind: 'status',
+        tone: statusTone,
+        title: statusTitle,
+        message:
+          o.customerNotification ||
+          `${o.itemCount} item(s) · Total ${formatPhp(o.totalAmount)}. Tap to view details in My Orders.`,
+        timeLabel,
+        unread: !readNotifSet.has(statusId),
+        targetRoute: 'orders',
+      });
+    }
+
+    if (promoBanner && !promoBanner.expired) {
+      const promoId = `promo-active-${promoBanner.name || 'holiday'}`;
+      items.push({
+        id: promoId,
+        kind: 'promo',
+        tone: 'amber',
+        title: promoBanner.name || 'Special Studio Promo Active',
+        message:
+          promoBanner.message ||
+          `Enjoy ${formatPhp(promoBanner.discountAmount || 20)} off eligible orders at checkout!`,
+        unread: !readNotifSet.has(promoId),
+        targetRoute: 'services',
+      });
+    }
+
+    return items.slice(0, 30);
+  }, [clientOrders, readNotifSet, promoBanner]);
+
+  const unreadNotifCount = useMemo(
+    () => clientNotifications.filter((n) => n.unread).length,
+    [clientNotifications],
+  );
+
+  const persistReadIds = (next: string[]) => {
+    setReadNotifIds(next);
+    if (user) {
+      try {
+        localStorage.setItem(`jms_client_notif_read_${user.uid}`, JSON.stringify(next.slice(-150)));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  };
+
+  const handleMarkAllNotificationsRead = () => {
+    const merged = Array.from(new Set([...readNotifIds, ...clientNotifications.map((n) => n.id)]));
+    persistReadIds(merged);
+  };
+
+  const handleNotificationClick = (item: ClientNotificationItem) => {
+    if (item.unread) {
+      persistReadIds(Array.from(new Set([...readNotifIds, item.id])));
+    }
+    handleNavigate(item.targetRoute);
   };
 
   const totalCartItems = cart.reduce((sum, item) => sum + item.quantity, 0);
@@ -227,6 +487,10 @@ function MainApp() {
         onOpenCart={() => setCartOpen(true)}
         settings={settings}
         user={user}
+        notifications={clientNotifications}
+        unreadCount={unreadNotifCount}
+        onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+        onNotificationClick={handleNotificationClick}
       />
 
       {bannerNotice && (
@@ -274,17 +538,67 @@ function MainApp() {
             onSelectProduct={(p) => setSelectedProduct(p)}
             onQuickAddToCart={handleQuickAddToCart}
             onOpenCheckout={() => setCheckoutOpen(true)}
-            onGoToTrack={() => handleNavigate('track')}
           />
         )}
 
-        {(activeRoute === 'track' || activeRoute === 'orders') && (
+        {activeRoute === 'orders' && (
           <OrderTrackingView
-            mode={activeRoute}
             user={user}
             settings={settings}
-            initialOrderCode={lastOrderCode}
             onGoToAdmin={() => handleNavigate('admin')}
+            onReorder={(order: OrderRecord, items: OrderItemRecord[]) => {
+              const newItems: CartItem[] = items.map((it, idx) => {
+                const matched = products.find((p) => p.id === it.productId);
+                const product: Product = matched
+                  ? { ...matched, basePrice: Number(it.unitPrice || matched.basePrice) }
+                  : {
+                      id: it.productId || `reorder-${idx}`,
+                      name: it.productName,
+                      slug: it.productName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'service',
+                      categoryId: 'reordered',
+                      categoryName: it.categoryName || 'Printing',
+                      description: it.productName,
+                      basePrice: Number(it.unitPrice || 0),
+                      unitLabel: 'per unit',
+                      popular: false,
+                      active: true,
+                    };
+                const uploadedFiles: UploadedFileMeta[] =
+                  it.files && it.files.length > 0
+                    ? it.files.map((f) => ({
+                        id: f.fileId,
+                        fileName: f.fileName,
+                        storedName: f.fileName,
+                        fileUrl: f.fileUrl,
+                        mimeType: f.mimeType || 'application/octet-stream',
+                        fileSize: Number(f.fileSize || 1),
+                      }))
+                    : it.fileUrl
+                      ? [
+                          {
+                            id: it.fileId,
+                            fileName: it.fileName || 'Previous design file',
+                            storedName: it.fileName || 'previous-file',
+                            fileUrl: it.fileUrl,
+                            mimeType: 'application/octet-stream',
+                            fileSize: 1,
+                          },
+                        ]
+                      : [];
+                const moq = Math.max(1, Math.floor(Number(product.minOrderQty || 1)));
+                return {
+                  cartItemId: `reorder-${order.id}-${it.id || idx}-${Date.now()}-${idx}`,
+                  product,
+                  quantity: Math.max(moq, Number(it.quantity) || moq),
+                  specifications: it.specifications || '',
+                  uploadedFile: uploadedFiles[0] || null,
+                  uploadedFiles,
+                };
+              });
+              setCart((prev) => [...prev, ...newItems]);
+              showToast(`Added ${newItems.length} item(s) from ${order.orderCode} — edit before checkout`);
+              setCartOpen(true);
+            }}
           />
         )}
 
@@ -316,10 +630,10 @@ function MainApp() {
             </button>
             <button
               type="button"
-              onClick={() => handleNavigate('track')}
+              onClick={() => handleNavigate('orders')}
               className="hover:text-[#F43F78]"
             >
-              Track My Order
+              My Orders
             </button>
             <button
               type="button"
@@ -343,44 +657,130 @@ function MainApp() {
         </div>
       )}
 
-      {/* Clear Order Confirmation Screen Modal */}
+      {/* Receipt Confirmation Modal */}
       {confirmationOrder && (
         <div
-          className="fixed inset-0 z-50 bg-[#29232A]/55 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#29232A]/55 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
           role="dialog"
           aria-modal="true"
         >
-          <div className="bg-white border border-[#FCE4EC] rounded-[28px] max-w-md w-full p-7 text-center space-y-5 shadow-2xl animate-fade-slide-up">
-            <div className="w-16 h-16 rounded-full bg-[#FCE4EC] text-[#F43F78] flex items-center justify-center mx-auto">
-              <Sparkles className="w-8 h-8" />
-            </div>
-            <div className="space-y-1.5">
-              <p className="text-xs font-semibold uppercase tracking-wider text-[#F43F78]">
-                {confirmationOrder.paymentMethod === 'ONLINE_GCASH' ||
-                confirmationOrder.paymentMethod === 'ONLINE_MARIBANK'
-                  ? 'Pending Payment Verification'
-                  : confirmationOrder.paymentMethod === 'STORE_PICKUP'
-                    ? 'Free Store Pickup Order Received'
-                    : 'Cash on Delivery Order Received'}
-              </p>
-              <h2 className="text-2xl font-semibold text-[#29232A]">
-                Thank you for ordering!
+          <div className="bg-white border border-[#FCE4EC] rounded-[28px] max-w-xl w-full p-6 sm:p-8 space-y-6 shadow-2xl animate-fade-slide-up max-h-[92vh] overflow-y-auto">
+            {/* Header / Brand with Green Check */}
+            <div className="text-center space-y-1 border-b border-[#FCE4EC] pb-5">
+              <div
+                className="w-16 h-16 rounded-full bg-emerald-100 flex items-center justify-center mx-auto mb-3"
+                aria-label="Order confirmed"
+              >
+                <div className="w-11 h-11 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-sm">
+                  <Check className="w-6 h-6" strokeWidth={3} />
+                </div>
+              </div>
+              <h2 className="text-xl sm:text-2xl font-bold text-[#29232A]">
+                {settings.businessName}
               </h2>
-              <p className="text-xs text-[#89818A] leading-relaxed">
-                {confirmationOrder.paymentMethod === 'ONLINE_GCASH' ||
-                confirmationOrder.paymentMethod === 'ONLINE_MARIBANK'
-                  ? 'Your receipt has been uploaded and your order is marked PENDING VERIFICATION until our admin confirms your payment.'
-                  : confirmationOrder.deliveryOption === 'JNT_EXPRESS'
-                    ? 'Your order has been received. J&T Express shipping fees will be confirmed before final dispatch.'
-                    : `Delivery/Pickup: ${DELIVERY_OPTION_LABELS[confirmationOrder.deliveryOption]}. Payment remains UNPAID until pickup or delivery.`}
+              <p className="text-xs text-[#89818A]">
+                {settings.businessAddress} · Contact: {settings.contactNumber}
               </p>
             </div>
 
-            <div className="rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] p-4">
-              <p className="text-[11px] text-[#89818A]">Order Reference ID</p>
-              <p className="text-xl font-semibold font-mono text-[#F43F78] mt-0.5">
-                {confirmationOrder.orderCode}
-              </p>
+            {/* Greeting & Status */}
+            <div className="bg-[#FFF9FC] rounded-2xl border border-[#FCE4EC] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold text-[#F43F78]">
+                  {confirmationOrder.customerName ? `Hello, ${confirmationOrder.customerName}!` : 'Thank you for ordering!'}
+                </p>
+                <p className="text-sm font-bold text-[#29232A] mt-0.5">
+                  Order #{confirmationOrder.orderCode}
+                </p>
+                <p className="text-[11px] text-[#89818A] mt-0.5">
+                  Date: {confirmationOrder.createdAt || new Date().toLocaleString('en-PH', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })}
+                </p>
+              </div>
+              <div className="text-right">
+                <span className="inline-block px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-semibold">
+                  {confirmationOrder.paymentMethod === 'ONLINE_GCASH' || confirmationOrder.paymentMethod === 'ONLINE_MARIBANK'
+                    ? 'Pending Verification'
+                    : confirmationOrder.paymentMethod === 'STORE_PICKUP'
+                    ? 'Store Pickup'
+                    : 'Cash on Delivery'}
+                </span>
+                <p className="text-[11px] text-[#89818A] mt-1">
+                  Delivery: {DELIVERY_OPTION_LABELS[confirmationOrder.deliveryOption]}
+                </p>
+              </div>
+            </div>
+
+            {/* Itemized Breakdown */}
+            {confirmationOrder.items && confirmationOrder.items.length > 0 && (
+              <div className="space-y-3">
+                <p className="text-xs font-semibold text-[#29232A] uppercase tracking-wider">
+                  Itemized Print Services / Products
+                </p>
+                <div className="border border-[#FCE4EC] rounded-2xl overflow-hidden divide-y divide-[#FCE4EC] text-xs">
+                  {confirmationOrder.items.map((item, idx) => (
+                    <div key={idx} className="p-3.5 flex items-center justify-between gap-3 bg-white">
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[#29232A] truncate">
+                          {item.product.name} × {item.quantity} {item.product.unitLabel || 'pcs'}
+                        </p>
+                        {item.specifications && (
+                          <p className="text-[11px] text-[#89818A] truncate">
+                            Specs: {item.specifications}
+                          </p>
+                        )}
+                      </div>
+                      <span className="font-mono font-semibold text-[#29232A] whitespace-nowrap">
+                        {formatPhp(item.product.basePrice * item.quantity)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Financial Summary */}
+            <div className="rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] p-4 space-y-2 text-xs">
+              <div className="flex justify-between text-[#89818A]">
+                <span>Subtotal</span>
+                <span className="font-mono text-[#29232A]">{formatPhp(confirmationOrder.subtotal || 0)}</span>
+              </div>
+              {Number(confirmationOrder.designFee || 0) > 0 && (
+                <div className="flex justify-between text-[#89818A]">
+                  <span>Design Service Fee</span>
+                  <span className="font-mono text-[#29232A]">{formatPhp(confirmationOrder.designFee || 0)}</span>
+                </div>
+              )}
+              {Number(confirmationOrder.rushFee || 0) > 0 && (
+                <div className="flex justify-between text-amber-700 font-medium">
+                  <span>Rush Order Fee</span>
+                  <span className="font-mono">{formatPhp(confirmationOrder.rushFee || 0)}</span>
+                </div>
+              )}
+              {Number(confirmationOrder.bulkDiscountAmount || 0) > 0 && (
+                <div className="flex justify-between text-emerald-700 font-medium">
+                  <span>
+                    Bulk Discount
+                    {confirmationOrder.bulkDiscountPercent
+                      ? ` (${confirmationOrder.bulkDiscountPercent}%)`
+                      : ''}
+                  </span>
+                  <span className="font-mono">-{formatPhp(confirmationOrder.bulkDiscountAmount || 0)}</span>
+                </div>
+              )}
+              {Number(confirmationOrder.discountAmount || 0) > 0 && (
+                <div className="flex justify-between text-emerald-700 font-medium">
+                  <span>Christmas Promo Discount</span>
+                  <span className="font-mono">-{formatPhp(confirmationOrder.discountAmount || 0)}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-[#89818A]">
+                <span>Delivery Fee</span>
+                <span className="font-mono text-[#29232A]">{formatPhp(confirmationOrder.deliveryFee || 0)}</span>
+              </div>
+              <div className="pt-2 border-t border-[#FCE4EC] flex justify-between text-sm font-bold text-[#29232A]">
+                <span>Total Amount Due</span>
+                <span className="font-mono text-lg text-[#F43F78]">{formatPhp(confirmationOrder.totalAmount || 0)}</span>
+              </div>
             </div>
 
             <a
@@ -393,21 +793,40 @@ function MainApp() {
               <span>CONTACT US ON MESSENGER ({messengerName})</span>
             </a>
 
-            <div className="flex flex-col sm:flex-row gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  downloadReceiptImage(confirmationOrder, settings);
+                  showToast('Receipt downloaded');
+                }}
+                className="inline-flex items-center justify-center gap-2 py-3 px-5 rounded-full bg-emerald-600 text-white hover:bg-emerald-700 text-xs font-semibold transition-colors"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download Receipt</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center justify-center gap-2 py-3 px-5 rounded-full border border-[#F43F78] text-[#F43F78] hover:bg-[#FCE4EC]/40 text-xs font-semibold transition-colors"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Print Receipt</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
                   setConfirmationOrder(null);
-                  handleNavigate('track');
+                  handleNavigate('orders');
                 }}
-                className="flex-1 pink-btn-primary py-3 px-5 rounded-full text-sm font-medium"
+                className="pink-btn-primary py-3 px-5 rounded-full text-xs font-semibold"
               >
-                Track My Order
+                View My Orders
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmationOrder(null)}
-                className="py-3 px-5 rounded-full border border-[#FCE4EC] text-sm font-medium text-[#29232A] hover:bg-[#FCE4EC]/40"
+                className="py-3 px-5 rounded-full border border-[#FCE4EC] text-xs font-medium text-[#29232A] hover:bg-[#FCE4EC]/40"
               >
                 Done
               </button>
@@ -433,6 +852,21 @@ function MainApp() {
         onUpdateQuantity={(id, qty) =>
           setCart((prev) =>
             prev.map((item) => (item.cartItemId === id ? { ...item, quantity: qty } : item)),
+          )
+        }
+        onUpdateItem={(id, updates) =>
+          setCart((prev) =>
+            prev.map((item) =>
+              item.cartItemId === id
+                ? {
+                    ...item,
+                    quantity: updates.quantity,
+                    specifications: updates.specifications,
+                    uploadedFile: updates.removeFile ? null : item.uploadedFile,
+                    uploadedFiles: updates.removeFile ? [] : item.uploadedFiles,
+                  }
+                : item,
+            ),
           )
         }
         onRemoveItem={(id) =>
