@@ -393,21 +393,39 @@ async function startServer() {
     });
   });
 
-  // Admin secondary passcode verification (optional when ADMIN_PORTAL_PASSCODE is set)
-  app.post('/api/admin/verify-passcode', requireAdmin, (req: AuthRequest, res) => {
+  // Admin secondary passcode verification (open to any signed-in authorized admin/staff)
+  const passcodeAttempts = new Map<string, { count: number; resetAt: number }>();
+  const PASSCODE_WINDOW_MS = 15 * 60 * 1000;
+  const PASSCODE_MAX_ATTEMPTS = 5;
+
+  app.post('/api/admin/verify-passcode', requireAuth, (req: AuthRequest, res) => {
     const expected = process.env.ADMIN_PORTAL_PASSCODE || '';
     if (!expected) {
       res.json({ verified: true, passcodeRequired: false });
       return;
     }
+
+    const rateKey = `${req.user?.uid || 'anon'}:${req.ip || 'unknown'}`;
+    const now = Date.now();
+    const entry = passcodeAttempts.get(rateKey);
+    if (entry && entry.resetAt > now && entry.count >= PASSCODE_MAX_ATTEMPTS) {
+      res.status(429).json({
+        error: 'Too many failed passcode attempts. Please wait 15 minutes and try again.',
+      });
+      return;
+    }
+
     const provided = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
     const a = Buffer.from(expected, 'utf8');
     const b = Buffer.from(provided, 'utf8');
     const ok = a.length === b.length && crypto.timingSafeEqual(a, b);
     if (!ok) {
+      const nextCount = entry && entry.resetAt > now ? entry.count + 1 : 1;
+      passcodeAttempts.set(rateKey, { count: nextCount, resetAt: now + PASSCODE_WINDOW_MS });
       res.status(403).json({ error: 'Invalid admin portal passcode' });
       return;
     }
+    passcodeAttempts.delete(rateKey);
     res.json({ verified: true, passcodeRequired: true });
   });
 

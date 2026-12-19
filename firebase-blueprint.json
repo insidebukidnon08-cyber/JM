@@ -452,6 +452,19 @@
         "adminNote": { "type": "string", "maxLength": 300 }
       },
       "required": ["promoId", "promoCode", "promoName", "userId", "customerName", "customerEmail", "orderCode", "subtotal", "discountAmount", "deliveryFee", "finalTotal", "fbFollowConfirmed", "fbVerificationStatus", "redeemedAt"]
+    },
+    "AdminSecurity": {
+      "title": "AdminSecurity",
+      "description": "Owner-managed salted hash of the shared secondary Admin Portal passcode (never stores plaintext)",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "salt": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "passcodeHash": { "type": "string", "minLength": 64, "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["enabled", "salt", "passcodeHash", "updatedAt"]
     }
   },
   "firestore": {
@@ -518,6 +531,10 @@
     "/promo_redemptions/{redemptionId}": {
       "schema": { "$ref": "#/entities/PromoRedemption" },
       "description": "Promo redemption history isolated to owner or admin"
+    },
+    "/admin_security/{docId}": {
+      "schema": { "$ref": "#/entities/AdminSecurity" },
+      "description": "Shared secondary admin passcode hash readable by authorized admins/staff and writable only by the main owner admin"
     }
   }
 }

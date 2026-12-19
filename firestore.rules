@@ -404,6 +404,16 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAdminSecurity(data) {
+      return data.keys().hasAll(['enabled', 'salt', 'passcodeHash', 'updatedAt'])
+        && data.keys().hasOnly(['enabled', 'salt', 'passcodeHash', 'updatedBy', 'updatedAt'])
+        && data.enabled is bool
+        && data.salt is string && data.salt.size() >= 16 && data.salt.size() <= 128 && data.salt.matches('^[a-fA-F0-9]+$')
+        && data.passcodeHash is string && data.passcodeHash.size() >= 64 && data.passcodeHash.size() <= 128 && data.passcodeHash.matches('^[a-fA-F0-9]+$')
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 160))
+        && data.updatedAt is timestamp;
+    }
+
     function isValidPromotion(data) {
       return data.keys().hasAll([
           'name', 'code', 'discountAmount', 'minOrderAmount', 'maxDiscountAmount',
@@ -704,6 +714,14 @@ service cloud.firestore {
       allow create, update: if isValidId(settingId) && isAdmin() && isValidBusinessSettings(incoming())
         && incoming().updatedAt == request.time;
       allow delete: if false;
+    }
+
+    match /admin_security/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if false;
+      allow create, update: if isValidId(docId) && isOwnerAdmin() && isValidAdminSecurity(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(docId) && isOwnerAdmin();
     }
 
     match /promotions/{promoCode} {

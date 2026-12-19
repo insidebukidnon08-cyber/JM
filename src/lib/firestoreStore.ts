@@ -2037,3 +2037,93 @@ export async function rollbackPromoRedemptionFirestore(redemptionId: string): Pr
   }
 }
 
+// ============================================================
+// Shared Admin Portal Passcode (Salted SHA-256 in /admin_security/passcode)
+// Readable by authorized admins/staff; writable only by main owner admin.
+// ============================================================
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function hashPasscodeWithSalt(passcode: string, saltHex: string): Promise<string> {
+  const data = new TextEncoder().encode(`${saltHex}:${passcode}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return bytesToHex(new Uint8Array(digest));
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export async function getAdminPasscodeStatusFirestore(): Promise<{
+  enabled: boolean;
+  configured: boolean;
+}> {
+  try {
+    const snap = await getDoc(doc(db, 'admin_security', 'passcode'));
+    if (!snap.exists()) return { enabled: false, configured: false };
+    const data = snap.data() as { enabled?: boolean; passcodeHash?: string; salt?: string };
+    const configured = Boolean(data.passcodeHash && data.salt);
+    return { enabled: Boolean(data.enabled && configured), configured };
+  } catch {
+    return { enabled: false, configured: false };
+  }
+}
+
+export async function verifyAdminPasscodeFirestore(passcode: string): Promise<boolean> {
+  const clean = String(passcode || '');
+  if (!clean) return false;
+  try {
+    const snap = await getDoc(doc(db, 'admin_security', 'passcode'));
+    if (!snap.exists()) return true;
+    const data = snap.data() as { enabled?: boolean; passcodeHash?: string; salt?: string };
+    if (!data.enabled || !data.salt || !data.passcodeHash) return true;
+    const candidate = await hashPasscodeWithSalt(clean, data.salt);
+    return timingSafeHexEqual(candidate.toLowerCase(), data.passcodeHash.toLowerCase());
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, 'admin_security/passcode');
+  }
+}
+
+export async function setAdminPasscodeOwnerFirestore(
+  newPasscode: string,
+  ownerEmail: string,
+): Promise<void> {
+  const clean = String(newPasscode || '').trim();
+  if (clean.length < 4 || clean.length > 64) {
+    throw new Error('Passcode must be between 4 and 64 characters.');
+  }
+  const saltBytes = new Uint8Array(16);
+  crypto.getRandomValues(saltBytes);
+  const salt = bytesToHex(saltBytes);
+  const passcodeHash = await hashPasscodeWithSalt(clean, salt);
+  try {
+    await setDoc(doc(db, 'admin_security', 'passcode'), {
+      enabled: true,
+      salt,
+      passcodeHash,
+      updatedBy: ownerEmail.trim().slice(0, 160),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'admin_security/passcode');
+  }
+}
+
+export async function disableAdminPasscodeOwnerFirestore(): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'admin_security', 'passcode'));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, 'admin_security/passcode');
+  }
+}
+
+

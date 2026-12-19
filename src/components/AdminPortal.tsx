@@ -54,6 +54,7 @@ import {
   deleteCategoryAdmin,
   deleteProductAdmin,
   deletePromoAdminFirestore,
+  disableAdminPasscodeOwnerFirestore,
   fetchAllCustomersAdmin,
   fetchAllOrdersAdmin,
   fetchAllPaymentsAdmin,
@@ -66,6 +67,7 @@ import {
   fetchStaffAccountsAdmin,
   formatFirestoreDate,
   formatPhp,
+  getAdminPasscodeStatusFirestore,
   getCurrentStaffAccess,
   rejectOrderPaymentAdmin,
   saveBusinessSettingsAdmin,
@@ -73,12 +75,14 @@ import {
   saveProductAdmin,
   savePromoAdminFirestore,
   seedCatalogToFirestore,
+  setAdminPasscodeOwnerFirestore,
   subscribeToAllOrdersAdmin,
   toDateObj,
   toDateTimeLocalInputValue,
   togglePromoActiveAdminFirestore,
   updateOrderStatusAdmin,
   uploadOrderDraftAdmin,
+  verifyAdminPasscodeFirestore,
   verifyPromoRedemptionFbAdminFirestore,
   type ResolvedAdminAccess,
 } from '../lib/firestoreStore';
@@ -210,7 +214,17 @@ export function AdminPortal({
   const [adminAccess, setAdminAccess] = useState<ResolvedAdminAccess | null>(null);
   const [passcodeRequired, setPasscodeRequired] = useState(false);
   const [passcodeVerified, setPasscodeVerified] = useState(false);
+  const [passcodeSource, setPasscodeSource] = useState<'none' | 'env' | 'firestore'>('none');
+  const [envPasscodeActive, setEnvPasscodeActive] = useState(false);
+  const [firestorePasscodeEnabled, setFirestorePasscodeEnabled] = useState(false);
   const [passcodeInput, setPasscodeInput] = useState('');
+  const [verifyingPasscode, setVerifyingPasscode] = useState(false);
+  const [passcodeFailCount, setPasscodeFailCount] = useState(0);
+  const [passcodeLockedUntil, setPasscodeLockedUntil] = useState(0);
+  const [newPasscodeInput, setNewPasscodeInput] = useState('');
+  const [savingPasscode, setSavingPasscode] = useState(false);
+  const [passcodeStatusMsg, setPasscodeStatusMsg] = useState('');
+  const [passcodeStatusErr, setPasscodeStatusErr] = useState('');
   const [authError, setAuthError] = useState('');
   const [signingIn, setSigningIn] = useState(false);
   const [signInIssue, setSignInIssue] = useState<ParsedAuthError | null>(null);
@@ -319,50 +333,82 @@ export function AdminPortal({
     async function verifyAccess() {
       setCheckingRole(true);
       setAuthError('');
+      setPasscodeInput('');
+      setPasscodeFailCount(0);
+      setPasscodeLockedUntil(0);
       try {
-        let isPasscodeConfigured = false;
+        let isServerEnvConfigured = false;
         try {
           const cfgResp = await fetch('/api/paymongo/config-status');
           const contentType = cfgResp.headers.get('content-type') || '';
           if (cfgResp.ok && contentType.includes('application/json')) {
             const cfg = await cfgResp.json();
-            isPasscodeConfigured = Boolean(cfg?.adminPasscodeConfigured);
+            isServerEnvConfigured = Boolean(cfg?.adminPasscodeConfigured);
           }
         } catch {
-          // Backend config check unavailable; keep Firebase Auth admin verification active
+          // Backend config check unavailable; fall back to Firestore passcode check
         }
         if (active) {
-          setPasscodeRequired(isPasscodeConfigured);
-          if (!isPasscodeConfigured) setPasscodeVerified(true);
+          setEnvPasscodeActive(isServerEnvConfigured);
         }
 
         if (!user) {
           if (active) {
             setIsAdmin(false);
             setAdminAccess(null);
+            setFirestorePasscodeEnabled(false);
+            setPasscodeSource(isServerEnvConfigured ? 'env' : 'none');
+            setPasscodeRequired(isServerEnvConfigured);
+            setPasscodeVerified(!isServerEnvConfigured);
           }
           return;
         }
         const access = await getCurrentStaffAccess(user.uid, user.email);
-        if (active) {
-          setIsAdmin(access.allowed);
-          setAdminAccess(access);
-          if (access.allowed) {
-            setSignInIssue(null);
-            if (!access.permissions.includes('*') && access.permissions.length > 0) {
-              setActiveTab((curr) =>
-                access.permissions.includes(curr)
-                  ? curr
-                  : (access.permissions[0] as AdminTab),
-              );
-            }
+        if (!active) return;
+
+        setIsAdmin(access.allowed);
+        setAdminAccess(access);
+        if (access.allowed) {
+          setSignInIssue(null);
+          if (!access.permissions.includes('*') && access.permissions.length > 0) {
+            setActiveTab((curr) =>
+              access.permissions.includes(curr)
+                ? curr
+                : (access.permissions[0] as AdminTab),
+            );
           }
+
+          const fsStatus = await getAdminPasscodeStatusFirestore();
+          if (!active) return;
+          setFirestorePasscodeEnabled(fsStatus.enabled);
+
+          if (isServerEnvConfigured) {
+            setPasscodeSource('env');
+            setPasscodeRequired(true);
+            setPasscodeVerified(false);
+          } else if (fsStatus.enabled) {
+            setPasscodeSource('firestore');
+            setPasscodeRequired(true);
+            setPasscodeVerified(false);
+          } else {
+            setPasscodeSource('none');
+            setPasscodeRequired(false);
+            setPasscodeVerified(true);
+          }
+        } else {
+          setFirestorePasscodeEnabled(false);
+          setPasscodeSource('none');
+          setPasscodeRequired(false);
+          setPasscodeVerified(false);
         }
       } catch (err) {
         console.error('Admin check error:', err);
         if (active) {
           setIsAdmin(false);
           setAdminAccess(null);
+          setPasscodeSource('none');
+          setPasscodeRequired(false);
+          setPasscodeVerified(false);
         }
       } finally {
         if (active) setCheckingRole(false);
@@ -561,21 +607,128 @@ export function AdminPortal({
   const handlePasscodeSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setAuthError('');
-    try {
-      const resp = await authFetch('/api/admin/verify-passcode', {
-        method: 'POST',
-        body: JSON.stringify({ passcode: passcodeInput }),
-      });
-      const json = await parseJsonResponse<{ error?: string }>(
-        resp,
-        'Passcode verification endpoint is unavailable on this deployment.',
-      );
-      if (!resp.ok) {
-        throw new Error(json?.error || 'Incorrect admin passcode');
+    if (!passcodeInput.trim()) {
+      setAuthError('Please enter the shared admin passcode.');
+      return;
+    }
+
+    if (passcodeSource === 'env') {
+      setVerifyingPasscode(true);
+      try {
+        const resp = await authFetch('/api/admin/verify-passcode', {
+          method: 'POST',
+          body: JSON.stringify({ passcode: passcodeInput }),
+        });
+        const json = await parseJsonResponse<{ error?: string }>(
+          resp,
+          'Passcode verification endpoint is unavailable on this deployment.',
+        );
+        if (!resp.ok) {
+          throw new Error(json?.error || 'Invalid admin portal passcode');
+        }
+        setPasscodeVerified(true);
+        setPasscodeInput('');
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Verification failed');
+      } finally {
+        setVerifyingPasscode(false);
       }
-      setPasscodeVerified(true);
+      return;
+    }
+
+    if (passcodeSource === 'firestore') {
+      const now = Date.now();
+      if (passcodeLockedUntil > now) {
+        const waitSec = Math.ceil((passcodeLockedUntil - now) / 1000);
+        setAuthError(`Too many incorrect attempts. Please wait ${waitSec}s and try again.`);
+        return;
+      }
+      setVerifyingPasscode(true);
+      try {
+        const matched = await verifyAdminPasscodeFirestore(passcodeInput);
+        if (!matched) {
+          const nextFails = passcodeFailCount + 1;
+          setPasscodeFailCount(nextFails);
+          if (nextFails >= 5) {
+            setPasscodeLockedUntil(Date.now() + 60_000);
+            setPasscodeFailCount(0);
+            setAuthError('Too many incorrect attempts. Please wait 60 seconds and try again.');
+          } else {
+            setAuthError('Invalid admin portal passcode');
+          }
+          return;
+        }
+        setPasscodeFailCount(0);
+        setPasscodeLockedUntil(0);
+        setPasscodeVerified(true);
+        setPasscodeInput('');
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Verification failed');
+      } finally {
+        setVerifyingPasscode(false);
+      }
+      return;
+    }
+
+    setPasscodeVerified(true);
+    setPasscodeInput('');
+  };
+
+  const handleSaveSharedPasscode = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!adminAccess?.isOwner || !user) return;
+    setPasscodeStatusMsg('');
+    setPasscodeStatusErr('');
+    const clean = newPasscodeInput.trim();
+    if (clean.length < 4 || clean.length > 64) {
+      setPasscodeStatusErr('Passcode must be between 4 and 64 characters.');
+      return;
+    }
+    setSavingPasscode(true);
+    try {
+      await setAdminPasscodeOwnerFirestore(clean, user.email || 'owner');
+      setNewPasscodeInput('');
+      setFirestorePasscodeEnabled(true);
+      if (!envPasscodeActive) {
+        setPasscodeSource('firestore');
+        setPasscodeRequired(true);
+        setPasscodeVerified(true);
+      }
+      setPasscodeStatusMsg(
+        envPasscodeActive
+          ? 'Saved securely. Note: the server ADMIN_PORTAL_PASSCODE secret currently takes precedence.'
+          : 'Shared admin passcode updated. It now applies to the owner and every active added admin/staff account.',
+      );
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Verification failed');
+      setPasscodeStatusErr(err instanceof Error ? err.message : 'Unable to save passcode.');
+    } finally {
+      setSavingPasscode(false);
+    }
+  };
+
+  const handleDisableSharedPasscode = async () => {
+    if (!adminAccess?.isOwner) return;
+    setPasscodeStatusMsg('');
+    setPasscodeStatusErr('');
+    setSavingPasscode(true);
+    try {
+      await disableAdminPasscodeOwnerFirestore();
+      setFirestorePasscodeEnabled(false);
+      setNewPasscodeInput('');
+      if (!envPasscodeActive) {
+        setPasscodeSource('none');
+        setPasscodeRequired(false);
+        setPasscodeVerified(true);
+      }
+      setPasscodeStatusMsg(
+        envPasscodeActive
+          ? 'Database passcode removed. The server ADMIN_PORTAL_PASSCODE secret remains active.'
+          : 'Shared passcode requirement disabled. Authorized admins/staff can still access via Google Sign-In.',
+      );
+    } catch (err) {
+      setPasscodeStatusErr(err instanceof Error ? err.message : 'Unable to disable passcode.');
+    } finally {
+      setSavingPasscode(false);
     }
   };
 
@@ -1306,22 +1459,24 @@ export function AdminPortal({
           ) : (
             <form onSubmit={handlePasscodeSubmit} className="space-y-4">
               <p className="text-sm text-[#89818A]">
-                Signed in as <strong className="text-[#29232A]">{user.email}</strong>. Enter your secondary admin passcode to unlock the dashboard.
+                Signed in as <strong className="text-[#29232A]">{user.email}</strong>. Enter the shared admin passcode to unlock the dashboard (open to the owner and any active admin or staff account added in Staff Management).
               </p>
               <input
                 type="password"
                 required
+                autoComplete="current-password"
                 value={passcodeInput}
                 onChange={(e) => setPasscodeInput(e.target.value)}
-                placeholder="Admin Portal Passcode"
+                placeholder="Shared Admin Portal Passcode"
                 className="w-full rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#F43F78]"
               />
               {authError && <p className="text-xs font-medium text-red-600">{authError}</p>}
               <button
                 type="submit"
-                className="w-full py-3 px-5 rounded-full pink-btn-primary text-sm font-medium"
+                disabled={verifyingPasscode}
+                className="w-full py-3 px-5 rounded-full pink-btn-primary text-sm font-medium disabled:opacity-60"
               >
-                Unlock Admin Dashboard
+                {verifyingPasscode ? 'Verifying...' : 'Unlock Admin Dashboard'}
               </button>
             </form>
           )}
@@ -4194,7 +4349,8 @@ export function AdminPortal({
 
         {/* 7. WEBSITE SETTINGS TAB */}
         {activeTab === 'settings' && (
-          <form onSubmit={handleSaveSettings} className="pink-card rounded-[24px] p-6 space-y-6 max-w-3xl">
+          <div className="space-y-6 max-w-3xl">
+          <form onSubmit={handleSaveSettings} className="pink-card rounded-[24px] p-6 space-y-6">
             <h2 className="text-lg font-semibold text-[#29232A]">Website &amp; Store Settings</h2>
 
             {/* Storefront Seasonal Theme Switcher (Live Instant Save) */}
@@ -4761,6 +4917,91 @@ export function AdminPortal({
               {savingSettings ? 'Saving Settings...' : 'Save Website Settings'}
             </button>
           </form>
+
+          {adminAccess?.isOwner && (
+            <form
+              onSubmit={handleSaveSharedPasscode}
+              className="pink-card rounded-[24px] p-6 space-y-4"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-[#FCE4EC] flex items-center justify-center shrink-0">
+                    <Lock className="w-4 h-4 text-[#F43F78]" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-semibold text-[#29232A]">
+                      Shared Admin Portal Passcode
+                    </h3>
+                    <p className="text-xs text-[#89818A] mt-0.5 leading-relaxed">
+                      One shared secondary passcode open to the owner and every active admin or staff account added in Employee Accounts. Stored only as a salted SHA-256 hash—never saved in plain text.
+                    </p>
+                  </div>
+                </div>
+                <span className="px-3 py-1 rounded-full bg-[#FFF9FC] border border-[#FCE4EC] text-[11px] font-semibold text-[#F43F78] shrink-0">
+                  {envPasscodeActive
+                    ? 'Server Secret Active'
+                    : firestorePasscodeEnabled
+                      ? 'Passcode Active'
+                      : 'Not Set'}
+                </span>
+              </div>
+
+              {envPasscodeActive && (
+                <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-800 flex items-start gap-2">
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    A server environment secret (<strong>ADMIN_PORTAL_PASSCODE</strong>) is currently set and overrides the database-saved passcode on this deployment.
+                  </span>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <label
+                  htmlFor="shared-admin-passcode-input"
+                  className="block text-xs font-medium text-[#29232A]"
+                >
+                  Set or Update Shared Passcode
+                </label>
+                <input
+                  id="shared-admin-passcode-input"
+                  type="password"
+                  autoComplete="new-password"
+                  value={newPasscodeInput}
+                  onChange={(e) => setNewPasscodeInput(e.target.value)}
+                  placeholder="Enter new shared passcode (4–64 characters)"
+                  className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#F43F78]"
+                />
+              </div>
+
+              {passcodeStatusErr && (
+                <p className="text-xs font-medium text-red-600">{passcodeStatusErr}</p>
+              )}
+              {passcodeStatusMsg && (
+                <p className="text-xs font-medium text-emerald-700">{passcodeStatusMsg}</p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="submit"
+                  disabled={savingPasscode || !newPasscodeInput.trim()}
+                  className="pink-btn-primary px-5 py-2.5 rounded-full text-xs font-medium disabled:opacity-60"
+                >
+                  {savingPasscode ? 'Saving...' : 'Save Passcode'}
+                </button>
+                {firestorePasscodeEnabled && (
+                  <button
+                    type="button"
+                    disabled={savingPasscode}
+                    onClick={() => void handleDisableSharedPasscode()}
+                    className="px-5 py-2.5 rounded-full border border-[#FCE4EC] text-xs font-medium text-[#29232A] hover:bg-[#FCE4EC]/40 disabled:opacity-60"
+                  >
+                    Disable Passcode
+                  </button>
+                )}
+              </div>
+            </form>
+          )}
+          </div>
         )}
 
         {/* Shared Modal: Edit Studio Rate Card & Printing Service */}
