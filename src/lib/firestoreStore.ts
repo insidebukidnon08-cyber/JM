@@ -115,14 +115,15 @@ export function toDateObj(val: unknown): Date | null {
 // Public Catalog Reads
 export async function fetchPublicSettings(): Promise<BusinessSettings> {
   try {
-    const snap = await getDoc(doc(db, 'business_settings', 'public'));
-    if (snap.exists()) {
-      return {
-        ...DEFAULT_BUSINESS_SETTINGS,
-        ...(snap.data() as Partial<BusinessSettings>),
-      };
-    }
-    return DEFAULT_BUSINESS_SETTINGS;
+    const [pubSnap, expSnap] = await Promise.all([
+      getDoc(doc(db, 'business_settings', 'public')),
+      getDoc(doc(db, 'business_settings', 'experience')).catch(() => null),
+    ]);
+    return {
+      ...DEFAULT_BUSINESS_SETTINGS,
+      ...(pubSnap.exists() ? (pubSnap.data() as Partial<BusinessSettings>) : {}),
+      ...(expSnap && expSnap.exists() ? (expSnap.data() as Partial<BusinessSettings>) : {}),
+    };
   } catch (err) {
     console.warn('Using default business settings:', err);
     return DEFAULT_BUSINESS_SETTINGS;
@@ -132,20 +133,46 @@ export async function fetchPublicSettings(): Promise<BusinessSettings> {
 export function subscribeToPublicSettings(
   onUpdate: (settings: BusinessSettings) => void,
 ): Unsubscribe {
-  return onSnapshot(
+  let latestPublic: Partial<BusinessSettings> = {};
+  let latestExperience: Partial<BusinessSettings> = {};
+  const emit = () => {
+    onUpdate({
+      ...DEFAULT_BUSINESS_SETTINGS,
+      ...latestPublic,
+      ...latestExperience,
+    });
+  };
+
+  const unsubPublic = onSnapshot(
     doc(db, 'business_settings', 'public'),
     (snap) => {
       if (snap.exists()) {
-        onUpdate({
-          ...DEFAULT_BUSINESS_SETTINGS,
-          ...(snap.data() as Partial<BusinessSettings>),
-        });
+        latestPublic = snap.data() as Partial<BusinessSettings>;
+        emit();
       }
     },
     (err) => {
       console.warn('Public settings listener unavailable:', err);
     },
   );
+
+  const unsubExperience = onSnapshot(
+    doc(db, 'business_settings', 'experience'),
+    (snap) => {
+      if (snap.exists()) {
+        latestExperience = snap.data() as Partial<BusinessSettings>;
+        emit();
+      }
+    },
+    (err) => {
+      console.warn('Experience settings listener unavailable:', err);
+    },
+  );
+
+  return () => {
+    unsubPublic();
+    unsubExperience();
+  };
 }
 
 export async function fetchCategories(includeInactive = false): Promise<Category[]> {
@@ -1425,6 +1452,22 @@ export async function saveBusinessSettingsAdmin(settings: BusinessSettings): Pro
         settings.seasonalTheme === 'HOLIDAY'
           ? settings.seasonalTheme
           : 'NORMAL',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'business_settings/public');
+  }
+}
+
+export async function saveExperienceSettingsAdmin(settings: BusinessSettings): Promise<void> {
+  try {
+    await setDoc(doc(db, 'business_settings', 'experience'), {
+      seasonalTheme:
+        settings.seasonalTheme === 'CHRISTMAS' ||
+        settings.seasonalTheme === 'NEW_YEAR' ||
+        settings.seasonalTheme === 'HOLIDAY'
+          ? settings.seasonalTheme
+          : 'NORMAL',
       musicEnabled: settings.musicEnabled !== false,
       musicAutoPlay: settings.musicAutoPlay !== false,
       musicVolume: Math.min(100, Math.max(0, Math.round(Number(settings.musicVolume ?? 35)))),
@@ -1452,7 +1495,7 @@ export async function saveBusinessSettingsAdmin(settings: BusinessSettings): Pro
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'business_settings/public');
+    handleFirestoreError(err, OperationType.WRITE, 'business_settings/experience');
   }
 }
 

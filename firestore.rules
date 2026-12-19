@@ -344,6 +344,45 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isSafeMusicUrl(val) {
+      return val is string && val.size() <= 500
+        && (val == '' || val.matches('^https?://.*') || val.matches('^/api/uploads/[a-zA-Z0-9_.-]+$'));
+    }
+
+    function isValidExperienceSettings(data) {
+      return data.keys().hasAll(['updatedAt'])
+        && data.keys().hasOnly([
+          'seasonalTheme',
+          'musicEnabled', 'musicAutoPlay', 'musicVolume',
+          'musicChristmasSource', 'musicChristmasTrackId', 'musicChristmasTitle', 'musicChristmasUrl',
+          'musicNewYearSource', 'musicNewYearTrackId', 'musicNewYearTitle', 'musicNewYearUrl',
+          'musicHolidaySource', 'musicHolidayTrackId', 'musicHolidayTitle', 'musicHolidayUrl',
+          'maintenanceMode', 'maintenanceTitle', 'maintenanceMessage', 'maintenanceEta',
+          'updatedAt'
+        ])
+        && (!('seasonalTheme' in data) || data.seasonalTheme in ['NORMAL', 'CHRISTMAS', 'NEW_YEAR', 'HOLIDAY'])
+        && (!('musicEnabled' in data) || data.musicEnabled is bool)
+        && (!('musicAutoPlay' in data) || data.musicAutoPlay is bool)
+        && (!('musicVolume' in data) || (data.musicVolume is number && data.musicVolume >= 0 && data.musicVolume <= 100))
+        && (!('musicChristmasSource' in data) || data.musicChristmasSource in ['BUILTIN', 'URL'])
+        && (!('musicChristmasTrackId' in data) || (data.musicChristmasTrackId is string && data.musicChristmasTrackId.size() <= 64))
+        && (!('musicChristmasTitle' in data) || (data.musicChristmasTitle is string && data.musicChristmasTitle.size() <= 120))
+        && (!('musicChristmasUrl' in data) || isSafeMusicUrl(data.musicChristmasUrl))
+        && (!('musicNewYearSource' in data) || data.musicNewYearSource in ['BUILTIN', 'URL'])
+        && (!('musicNewYearTrackId' in data) || (data.musicNewYearTrackId is string && data.musicNewYearTrackId.size() <= 64))
+        && (!('musicNewYearTitle' in data) || (data.musicNewYearTitle is string && data.musicNewYearTitle.size() <= 120))
+        && (!('musicNewYearUrl' in data) || isSafeMusicUrl(data.musicNewYearUrl))
+        && (!('musicHolidaySource' in data) || data.musicHolidaySource in ['BUILTIN', 'URL'])
+        && (!('musicHolidayTrackId' in data) || (data.musicHolidayTrackId is string && data.musicHolidayTrackId.size() <= 64))
+        && (!('musicHolidayTitle' in data) || (data.musicHolidayTitle is string && data.musicHolidayTitle.size() <= 120))
+        && (!('musicHolidayUrl' in data) || isSafeMusicUrl(data.musicHolidayUrl))
+        && (!('maintenanceMode' in data) || data.maintenanceMode is bool)
+        && (!('maintenanceTitle' in data) || (data.maintenanceTitle is string && data.maintenanceTitle.size() <= 120))
+        && (!('maintenanceMessage' in data) || (data.maintenanceMessage is string && data.maintenanceMessage.size() <= 500))
+        && (!('maintenanceEta' in data) || (data.maintenanceEta is string && data.maintenanceEta.size() <= 120))
+        && data.updatedAt is timestamp;
+    }
+
     function isValidBusinessSettings(data) {
       return data.keys().hasAll(['businessName', 'contactNumber', 'businessAddress', 'pickupEnabled', 'deliveryEnabled', 'deliveryFee', 'freeDeliveryThreshold', 'gcashEnabled', 'codEnabled', 'updatedAt'])
         && data.keys().hasOnly([
@@ -357,11 +396,6 @@ service cloud.firestore {
           'messengerName', 'messengerUrl', 'codEnabled',
           'studioRatesEyebrow', 'studioRatesTitle', 'studioRatesSubtitle', 'studioRatesPdfUrl', 'photoSizeGuide',
           'seasonalTheme',
-          'musicEnabled', 'musicAutoPlay', 'musicVolume',
-          'musicChristmasSource', 'musicChristmasTrackId', 'musicChristmasTitle', 'musicChristmasUrl',
-          'musicNewYearSource', 'musicNewYearTrackId', 'musicNewYearTitle', 'musicNewYearUrl',
-          'musicHolidaySource', 'musicHolidayTrackId', 'musicHolidayTitle', 'musicHolidayUrl',
-          'maintenanceMode', 'maintenanceTitle', 'maintenanceMessage', 'maintenanceEta',
           'updatedAt'
         ])
         && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120
@@ -406,25 +440,6 @@ service cloud.firestore {
         && (!('studioRatesPdfUrl' in data) || (data.studioRatesPdfUrl is string && data.studioRatesPdfUrl.size() <= 500))
         && (!('photoSizeGuide' in data) || isValidStringList(data.photoSizeGuide, 30))
         && (!('seasonalTheme' in data) || data.seasonalTheme in ['NORMAL', 'CHRISTMAS', 'NEW_YEAR', 'HOLIDAY'])
-        && (!('musicEnabled' in data) || data.musicEnabled is bool)
-        && (!('musicAutoPlay' in data) || data.musicAutoPlay is bool)
-        && (!('musicVolume' in data) || (data.musicVolume is number && data.musicVolume >= 0 && data.musicVolume <= 100))
-        && (!('musicChristmasSource' in data) || data.musicChristmasSource in ['BUILTIN', 'URL'])
-        && (!('musicChristmasTrackId' in data) || (data.musicChristmasTrackId is string && data.musicChristmasTrackId.size() <= 64))
-        && (!('musicChristmasTitle' in data) || (data.musicChristmasTitle is string && data.musicChristmasTitle.size() <= 120))
-        && (!('musicChristmasUrl' in data) || (data.musicChristmasUrl is string && data.musicChristmasUrl.size() <= 500 && (data.musicChristmasUrl == '' || data.musicChristmasUrl.matches('^https?://.*') || data.musicChristmasUrl.matches('^/api/uploads/[a-zA-Z0-9_.-]+$'))))
-        && (!('musicNewYearSource' in data) || data.musicNewYearSource in ['BUILTIN', 'URL'])
-        && (!('musicNewYearTrackId' in data) || (data.musicNewYearTrackId is string && data.musicNewYearTrackId.size() <= 64))
-        && (!('musicNewYearTitle' in data) || (data.musicNewYearTitle is string && data.musicNewYearTitle.size() <= 120))
-        && (!('musicNewYearUrl' in data) || (data.musicNewYearUrl is string && data.musicNewYearUrl.size() <= 500 && (data.musicNewYearUrl == '' || data.musicNewYearUrl.matches('^https?://.*') || data.musicNewYearUrl.matches('^/api/uploads/[a-zA-Z0-9_.-]+$'))))
-        && (!('musicHolidaySource' in data) || data.musicHolidaySource in ['BUILTIN', 'URL'])
-        && (!('musicHolidayTrackId' in data) || (data.musicHolidayTrackId is string && data.musicHolidayTrackId.size() <= 64))
-        && (!('musicHolidayTitle' in data) || (data.musicHolidayTitle is string && data.musicHolidayTitle.size() <= 120))
-        && (!('musicHolidayUrl' in data) || (data.musicHolidayUrl is string && data.musicHolidayUrl.size() <= 500 && (data.musicHolidayUrl == '' || data.musicHolidayUrl.matches('^https?://.*') || data.musicHolidayUrl.matches('^/api/uploads/[a-zA-Z0-9_.-]+$'))))
-        && (!('maintenanceMode' in data) || data.maintenanceMode is bool)
-        && (!('maintenanceTitle' in data) || (data.maintenanceTitle is string && data.maintenanceTitle.size() <= 120))
-        && (!('maintenanceMessage' in data) || (data.maintenanceMessage is string && data.maintenanceMessage.size() <= 500))
-        && (!('maintenanceEta' in data) || (data.maintenanceEta is string && data.maintenanceEta.size() <= 120))
         && data.updatedAt is timestamp;
     }
 
@@ -733,10 +748,14 @@ service cloud.firestore {
     }
 
     match /business_settings/{settingId} {
-      allow get: if isValidId(settingId) && (settingId == 'public' || isAdmin());
+      allow get: if isValidId(settingId) && (settingId in ['public', 'experience'] || isAdmin());
       allow list: if isAdmin();
-      allow create, update: if isValidId(settingId) && isAdmin() && isValidBusinessSettings(incoming())
-        && incoming().updatedAt == request.time;
+      allow create, update: if isValidId(settingId) && isAdmin()
+        && incoming().updatedAt == request.time
+        && (
+          (settingId == 'experience' && isValidExperienceSettings(incoming())) ||
+          (settingId != 'experience' && isValidBusinessSettings(incoming()))
+        );
       allow delete: if false;
     }
 

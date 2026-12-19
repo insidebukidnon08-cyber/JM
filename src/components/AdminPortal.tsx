@@ -73,6 +73,7 @@ import {
   rejectOrderPaymentAdmin,
   saveBusinessSettingsAdmin,
   saveCategoryAdmin,
+  saveExperienceSettingsAdmin,
   saveProductAdmin,
   savePromoAdminFirestore,
   seedCatalogToFirestore,
@@ -1314,7 +1315,10 @@ export function AdminPortal({
     setSavingSettings(true);
     setActionError('');
     try {
-      await saveBusinessSettingsAdmin(settingsForm);
+      await Promise.all([
+        saveBusinessSettingsAdmin(settingsForm),
+        saveExperienceSettingsAdmin(settingsForm),
+      ]);
       onSettingsUpdated(settingsForm);
       setActionMsg('Storefront & Studio Rates settings saved.');
     } catch (err) {
@@ -1330,7 +1334,7 @@ export function AdminPortal({
     setSavingSettings(true);
     setActionError('');
     try {
-      await saveBusinessSettingsAdmin(nextSettings);
+      await saveExperienceSettingsAdmin(nextSettings);
       onSettingsUpdated(nextSettings);
       const meta = SEASONAL_THEMES.find((t) => t.id === nextTheme);
       setActionMsg(`Storefront theme switched to ${meta?.label || nextTheme} live for all visitors.`);
@@ -1345,7 +1349,7 @@ export function AdminPortal({
     setSavingSettings(true);
     setActionError('');
     try {
-      await saveBusinessSettingsAdmin(nextSettings);
+      await saveExperienceSettingsAdmin(nextSettings);
       onSettingsUpdated(nextSettings);
       setActionMsg('Seasonal background music settings saved live for all visitors.');
     } catch (err) {
@@ -1364,7 +1368,7 @@ export function AdminPortal({
     setSavingSettings(true);
     setActionError('');
     try {
-      await saveBusinessSettingsAdmin(nextSettings);
+      await saveExperienceSettingsAdmin(nextSettings);
       onSettingsUpdated(nextSettings);
       if (message) setActionMsg(message);
     } catch (err) {
