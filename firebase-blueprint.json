@@ -1,0 +1,331 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Registered customer profile with contact details",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "email", "createdAt", "updatedAt"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Authorized administrator account record",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["OWNER", "ADMIN", "STAFF"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "name", "role", "createdAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Printing service category",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-z0-9-]+$" },
+        "description": { "type": "string", "maxLength": 300 },
+        "sortOrder": { "type": "number" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["name", "slug", "sortOrder", "active"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Printing product or service offered by JM's Layout and Printing Services",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[a-z0-9-]+$" },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "categoryName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "basePrice": { "type": "number" },
+        "unitLabel": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "imageUrl": { "type": "string", "maxLength": 500 },
+        "turnaround": { "type": "string", "maxLength": 80 },
+        "specHint": { "type": "string", "maxLength": 200 },
+        "importantNote": { "type": "string", "maxLength": 400 },
+        "priceOptions": { "type": "array" },
+        "sizeGuide": { "type": "array" },
+        "popular": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "slug", "categoryId", "categoryName", "description", "basePrice", "unitLabel", "popular", "active", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer print order with fulfillment, delivery option, receipt, and payment verification status",
+      "type": "object",
+      "properties": {
+        "orderCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customerPhone": { "type": "string", "minLength": 5, "maxLength": 40 },
+        "customerEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "fulfillmentType": { "type": "string", "enum": ["PICKUP", "DELIVERY"] },
+        "deliveryOption": {
+          "type": "string",
+          "enum": ["STORE_PICKUP", "AROUND_DOMINOROG", "AROUND_BACUSANON", "LOCAL_DELIVERY", "MEETUP", "JNT_EXPRESS"]
+        },
+        "deliveryAddress": { "type": "string", "maxLength": 300 },
+        "orderNotes": { "type": "string", "maxLength": 600 },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["STORE_PICKUP", "COD", "ONLINE_GCASH", "ONLINE_MARIBANK", "GCASH_PAYMONGO", "CASH_ON_PICKUP"]
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["UNPAID", "PENDING VERIFICATION", "PAID", "REJECTED", "REFUNDED", "PENDING", "FAILED"]
+        },
+        "orderStatus": {
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "PENDING VERIFICATION",
+            "PAYMENT CONFIRMED",
+            "PROCESSING",
+            "DESIGNING",
+            "PRINTING",
+            "READY FOR PICKUP",
+            "OUT FOR DELIVERY",
+            "COMPLETED",
+            "CANCELLED"
+          ]
+        },
+        "subtotal": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "promoCode": { "type": "string", "maxLength": 40 },
+        "promoRedemptionId": { "type": "string", "maxLength": 128 },
+        "fbFollowConfirmed": { "type": "boolean" },
+        "deliveryFee": { "type": "number" },
+        "deliveryFeeConfirmed": { "type": "boolean" },
+        "totalAmount": { "type": "number" },
+        "itemCount": { "type": "number" },
+        "receiptUrl": { "type": "string", "maxLength": 500 },
+        "receiptFileName": { "type": "string", "maxLength": 200 },
+        "receiptMimeType": { "type": "string", "maxLength": 120 },
+        "paymentVerifiedNote": { "type": "string", "maxLength": 400 },
+        "customerNotification": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderCode",
+        "userId",
+        "customerName",
+        "customerPhone",
+        "customerEmail",
+        "fulfillmentType",
+        "paymentMethod",
+        "paymentStatus",
+        "orderStatus",
+        "subtotal",
+        "deliveryFee",
+        "totalAmount",
+        "itemCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrderItem": {
+      "title": "OrderItem",
+      "description": "Line item belonging to a print order",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "categoryName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "unitPrice": { "type": "number" },
+        "quantity": { "type": "number" },
+        "lineTotal": { "type": "number" },
+        "specifications": { "type": "string", "maxLength": 500 },
+        "fileId": { "type": "string", "maxLength": 128 },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "fileUrl": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["orderId", "userId", "productId", "productName", "categoryName", "unitPrice", "quantity", "lineTotal"]
+    },
+    "OrderTracking": {
+      "title": "OrderTracking",
+      "description": "Non-PII order status projection keyed by orderCode for order tracking",
+      "type": "object",
+      "properties": {
+        "orderCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["UNPAID", "PENDING VERIFICATION", "PAID", "REJECTED", "REFUNDED", "PENDING", "FAILED"]
+        },
+        "paymentMethod": { "type": "string", "maxLength": 40 },
+        "fulfillmentType": { "type": "string", "enum": ["PICKUP", "DELIVERY"] },
+        "deliveryOption": { "type": "string", "maxLength": 40 },
+        "subtotal": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "promoCode": { "type": "string", "maxLength": 40 },
+        "deliveryFee": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "itemCount": { "type": "number" },
+        "paymentVerifiedNote": { "type": "string", "maxLength": 400 },
+        "customerNotification": { "type": "string", "maxLength": 400 },
+        "contactVerifyHash": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderCode", "orderId", "userId", "status", "paymentStatus", "fulfillmentType", "totalAmount", "itemCount", "contactVerifyHash", "createdAt", "updatedAt"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Payment transaction record linked to an order, receipt upload, or COD collection",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "txnRef": { "type": "string", "minLength": 4, "maxLength": 80 },
+        "provider": {
+          "type": "string",
+          "enum": ["STORE_PICKUP", "COD", "GCASH_MANUAL", "MARIBANK_MANUAL", "PAYMONGO_GCASH", "STORE_CASH"]
+        },
+        "amount": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["UNPAID", "PENDING VERIFICATION", "PAID", "REJECTED", "REFUNDED", "PENDING", "FAILED"]
+        },
+        "deliveryOption": { "type": "string", "maxLength": 40 },
+        "receiptUrl": { "type": "string", "maxLength": 500 },
+        "receiptFileName": { "type": "string", "maxLength": 200 },
+        "receiptMimeType": { "type": "string", "maxLength": 120 },
+        "adminNote": { "type": "string", "maxLength": 400 },
+        "verifiedBy": { "type": "string", "maxLength": 160 },
+        "paymongoSessionId": { "type": "string", "maxLength": 160 },
+        "paymongoPaymentId": { "type": "string", "maxLength": 160 },
+        "webhookVerified": { "type": "boolean" },
+        "mode": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "paidAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "orderCode", "userId", "customerName", "txnRef", "provider", "amount", "status", "webhookVerified", "createdAt", "updatedAt"]
+    },
+    "UploadedFile": {
+      "title": "UploadedFile",
+      "description": "Metadata for customer-uploaded design or receipt file",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "orderCode": { "type": "string", "maxLength": 32 },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "storedName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "fileUrl": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "fileSize": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fileName", "storedName", "fileUrl", "mimeType", "fileSize", "createdAt"]
+    },
+    "BusinessSettings": {
+      "title": "BusinessSettings",
+      "description": "Storefront branding, pickup location, delivery rates, GCash/MariBank accounts, and Messenger contact",
+      "type": "object",
+      "properties": {
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "logoUrl": { "type": "string", "maxLength": 500 },
+        "contactNumber": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "facebookPage": { "type": "string", "maxLength": 240 },
+        "businessAddress": { "type": "string", "maxLength": 300 },
+        "businessHours": { "type": "string", "maxLength": 120 },
+        "pickupEnabled": { "type": "boolean" },
+        "pickupLocation": { "type": "string", "maxLength": 200 },
+        "pickupMapUrl": { "type": "string", "maxLength": 500 },
+        "deliveryEnabled": { "type": "boolean" },
+        "deliveryFee": { "type": "number" },
+        "dominorogFee": { "type": "number" },
+        "bacusanonFee": { "type": "number" },
+        "localDeliveryFee": { "type": "number" },
+        "meetupEnabled": { "type": "boolean" },
+        "jntEnabled": { "type": "boolean" },
+        "freeDeliveryThreshold": { "type": "number" },
+        "gcashEnabled": { "type": "boolean" },
+        "gcashNumber": { "type": "string", "maxLength": 40 },
+        "gcashAccountName": { "type": "string", "maxLength": 120 },
+        "maribankEnabled": { "type": "boolean" },
+        "maribankNumber": { "type": "string", "maxLength": 60 },
+        "maribankAccountName": { "type": "string", "maxLength": 120 },
+        "messengerName": { "type": "string", "maxLength": 120 },
+        "messengerUrl": { "type": "string", "maxLength": 300 },
+        "codEnabled": { "type": "boolean" },
+        "studioRatesEyebrow": { "type": "string", "maxLength": 80 },
+        "studioRatesTitle": { "type": "string", "maxLength": 160 },
+        "studioRatesSubtitle": { "type": "string", "maxLength": 400 },
+        "studioRatesPdfUrl": { "type": "string", "maxLength": 500 },
+        "photoSizeGuide": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessName", "contactNumber", "businessAddress", "pickupEnabled", "deliveryEnabled", "deliveryFee", "freeDeliveryThreshold", "gcashEnabled", "codEnabled", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Registered customer profiles isolated to owner or admin"
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Admin role records"
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Printing service categories"
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Printing services and products catalog"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer print orders"
+    },
+    "/orders/{orderId}/order_items/{itemId}": {
+      "schema": { "$ref": "#/entities/OrderItem" },
+      "description": "Line items for an order"
+    },
+    "/order_tracking/{orderCode}": {
+      "schema": { "$ref": "#/entities/OrderTracking" },
+      "description": "Non-PII order status tracking records keyed by orderCode"
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Store pickup, COD, GCash, and MariBank payment verification records"
+    },
+    "/uploaded_files/{fileId}": {
+      "schema": { "$ref": "#/entities/UploadedFile" },
+      "description": "Uploaded print design and receipt metadata"
+    },
+    "/business_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/BusinessSettings" },
+      "description": "Storefront, pickup location, delivery fee, and payment account configuration"
+    }
+  }
+}

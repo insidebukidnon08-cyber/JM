@@ -1,0 +1,121 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans: 'Poppins', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-display: 'Poppins', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #FFF9FC;
+    color: #29232A;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pink-card {
+  background-color: #FFFFFF;
+  border: 1px solid rgba(248, 168, 197, 0.28);
+  box-shadow: 0 12px 32px -14px rgba(244, 63, 120, 0.16), 0 4px 12px -4px rgba(41, 35, 42, 0.04);
+}
+
+.pink-btn-primary {
+  background: linear-gradient(135deg, #F43F78 0%, #FB6294 60%, #FF7AA8 100%);
+  color: #FFFFFF;
+  box-shadow: 0 10px 24px -8px rgba(244, 63, 120, 0.48);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 180ms ease, filter 180ms ease;
+}
+
+.pink-btn-primary:hover {
+  filter: brightness(1.04);
+  box-shadow: 0 14px 28px -8px rgba(244, 63, 120, 0.56);
+  transform: translateY(-1px);
+}
+
+.pink-btn-primary:active {
+  transform: scale(0.97);
+}
+
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes toastPop {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-fade-slide-up {
+  animation: fadeSlideUp 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-toast-pop {
+  animation: toastPop 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes festiveFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+.animate-festive-float {
+  animation: festiveFloat 4s ease-in-out infinite;
+}
+
+/* Hide horizontal scrollbar on mobile category strip */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-fade-slide-up,
+  .animate-toast-pop,
+  .animate-festive-float {
+    animation: none;
+  }
+  .pink-btn-primary:hover,
+  .pink-btn-primary:active {
+    transform: none;
+  }
+}

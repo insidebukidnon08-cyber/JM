@@ -1,0 +1,365 @@
+export type OrderStatus =
+  | 'PENDING'
+  | 'PENDING VERIFICATION'
+  | 'PAYMENT CONFIRMED'
+  | 'PROCESSING'
+  | 'DESIGNING'
+  | 'PRINTING'
+  | 'READY FOR PICKUP'
+  | 'OUT FOR DELIVERY'
+  | 'COMPLETED'
+  | 'CANCELLED';
+
+export type PaymentStatus =
+  | 'UNPAID'
+  | 'PENDING VERIFICATION'
+  | 'PAID'
+  | 'REJECTED'
+  | 'REFUNDED'
+  | 'PENDING'
+  | 'FAILED';
+
+export type PaymentMethod =
+  | 'STORE_PICKUP'
+  | 'COD'
+  | 'ONLINE_GCASH'
+  | 'ONLINE_MARIBANK'
+  | 'GCASH_PAYMONGO'
+  | 'CASH_ON_PICKUP';
+
+export type FulfillmentType = 'PICKUP' | 'DELIVERY';
+
+export type DeliveryOption =
+  | 'STORE_PICKUP'
+  | 'AROUND_DOMINOROG'
+  | 'AROUND_BACUSANON'
+  | 'LOCAL_DELIVERY'
+  | 'MEETUP'
+  | 'JNT_EXPRESS';
+
+export const ORDER_STATUSES: OrderStatus[] = [
+  'PENDING',
+  'PENDING VERIFICATION',
+  'PAYMENT CONFIRMED',
+  'PROCESSING',
+  'DESIGNING',
+  'PRINTING',
+  'READY FOR PICKUP',
+  'OUT FOR DELIVERY',
+  'COMPLETED',
+  'CANCELLED',
+];
+
+export const PAYMENT_STATUSES: PaymentStatus[] = [
+  'UNPAID',
+  'PENDING VERIFICATION',
+  'PAID',
+  'REJECTED',
+  'REFUNDED',
+];
+
+export const DELIVERY_OPTION_LABELS: Record<DeliveryOption, string> = {
+  STORE_PICKUP: 'Store Pickup — Sitio Dalongdong (Free)',
+  AROUND_DOMINOROG: 'Around Dominorog',
+  AROUND_BACUSANON: 'Around Bacusanon',
+  LOCAL_DELIVERY: 'Local Delivery',
+  MEETUP: 'Meet-Up with Seller',
+  JNT_EXPRESS: 'J&T Express (Fee to be confirmed)',
+};
+
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  STORE_PICKUP: 'Store Pickup (Cash on Pickup)',
+  COD: 'Cash on Delivery (COD)',
+  ONLINE_GCASH: 'Online Payment — GCash',
+  ONLINE_MARIBANK: 'Online Payment — MariBank',
+  GCASH_PAYMONGO: 'GCash',
+  CASH_ON_PICKUP: 'Cash on Pickup',
+};
+
+export interface Category {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  sortOrder: number;
+  active: boolean;
+}
+
+export interface PriceOption {
+  id: string;
+  label: string;
+  group?: string;
+  price: number;
+  unitLabel?: string;
+  note?: string;
+}
+
+export interface Product {
+  id: string;
+  name: string;
+  slug: string;
+  categoryId: string;
+  categoryName: string;
+  description: string;
+  basePrice: number;
+  unitLabel: string;
+  imageUrl?: string;
+  turnaround?: string;
+  specHint?: string;
+  popular: boolean;
+  active: boolean;
+  priceOptions?: PriceOption[];
+  importantNote?: string;
+  sizeGuide?: string[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface UploadedFileMeta {
+  id?: string;
+  fileName: string;
+  storedName: string;
+  fileUrl: string;
+  mimeType: string;
+  fileSize: number;
+}
+
+export interface CartItem {
+  cartItemId: string;
+  product: Product;
+  quantity: number;
+  specifications: string;
+  uploadedFile?: UploadedFileMeta | null;
+}
+
+export interface OrderItemRecord {
+  id: string;
+  orderId: string;
+  userId: string;
+  productId: string;
+  productName: string;
+  categoryName: string;
+  unitPrice: number;
+  quantity: number;
+  lineTotal: number;
+  specifications?: string;
+  fileId?: string;
+  fileName?: string;
+  fileUrl?: string;
+}
+
+export interface OrderRecord {
+  id: string;
+  orderCode: string;
+  userId: string;
+  customerName: string;
+  customerPhone: string;
+  customerEmail: string;
+  fulfillmentType: FulfillmentType;
+  deliveryOption?: DeliveryOption;
+  deliveryAddress?: string;
+  orderNotes?: string;
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentStatus;
+  orderStatus: OrderStatus;
+  subtotal: number;
+  discountAmount?: number;
+  promoCode?: string;
+  promoRedemptionId?: string;
+  fbFollowConfirmed?: boolean;
+  deliveryFee: number;
+  deliveryFeeConfirmed?: boolean;
+  totalAmount: number;
+  itemCount: number;
+  receiptUrl?: string;
+  receiptFileName?: string;
+  receiptMimeType?: string;
+  paymentVerifiedNote?: string;
+  customerNotification?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  items?: OrderItemRecord[];
+}
+
+export interface OrderTrackingRecord {
+  orderCode: string;
+  orderId: string;
+  userId: string;
+  status: OrderStatus;
+  paymentStatus: PaymentStatus;
+  paymentMethod?: PaymentMethod;
+  fulfillmentType: FulfillmentType;
+  deliveryOption?: DeliveryOption;
+  subtotal?: number;
+  discountAmount?: number;
+  promoCode?: string;
+  deliveryFee?: number;
+  totalAmount: number;
+  itemCount: number;
+  paymentVerifiedNote?: string;
+  customerNotification?: string;
+  contactVerifyHash: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PaymentRecord {
+  id: string;
+  orderId: string;
+  orderCode: string;
+  userId: string;
+  customerName: string;
+  txnRef: string;
+  provider:
+    | 'STORE_PICKUP'
+    | 'COD'
+    | 'GCASH_MANUAL'
+    | 'MARIBANK_MANUAL'
+    | 'PAYMONGO_GCASH'
+    | 'STORE_CASH';
+  amount: number;
+  status: PaymentStatus;
+  deliveryOption?: DeliveryOption;
+  receiptUrl?: string;
+  receiptFileName?: string;
+  receiptMimeType?: string;
+  adminNote?: string;
+  verifiedBy?: string;
+  paymongoSessionId?: string;
+  paymongoPaymentId?: string;
+  webhookVerified: boolean;
+  mode?: string;
+  createdAt?: unknown;
+  paidAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CustomerProfile {
+  id: string;
+  uid: string;
+  fullName: string;
+  email: string;
+  phone?: string;
+  address?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface BusinessSettings {
+  businessName: string;
+  tagline?: string;
+  logoUrl?: string;
+  contactNumber: string;
+  email?: string;
+  facebookPage?: string;
+  businessAddress: string;
+  businessHours?: string;
+  pickupEnabled: boolean;
+  pickupLocation?: string;
+  pickupMapUrl?: string;
+  deliveryEnabled: boolean;
+  deliveryFee: number;
+  dominorogFee?: number;
+  bacusanonFee?: number;
+  localDeliveryFee?: number;
+  meetupEnabled?: boolean;
+  jntEnabled?: boolean;
+  freeDeliveryThreshold: number;
+  gcashEnabled: boolean;
+  gcashNumber?: string;
+  gcashAccountName?: string;
+  maribankEnabled?: boolean;
+  maribankNumber?: string;
+  maribankAccountName?: string;
+  messengerName?: string;
+  messengerUrl?: string;
+  codEnabled: boolean;
+  studioRatesEyebrow?: string;
+  studioRatesTitle?: string;
+  studioRatesSubtitle?: string;
+  studioRatesPdfUrl?: string;
+  photoSizeGuide?: string[];
+  updatedAt?: unknown;
+}
+
+export interface PublicPromoBannerInfo {
+  available: boolean;
+  active?: boolean;
+  expired: boolean;
+  id?: string;
+  name?: string;
+  description?: string;
+  discountAmount?: number;
+  minOrderAmount?: number;
+  maxDiscountAmount?: number;
+  freeOrderUnder20?: boolean;
+  requiresFbFollow?: boolean;
+  expiresAt?: string;
+  message: string;
+}
+
+export interface PromoValidationResult {
+  valid: boolean;
+  expired?: boolean;
+  error?: string;
+  promoId?: string;
+  promoName?: string;
+  promoCode?: string;
+  expiresAt?: string;
+  requiresFbFollow?: boolean;
+  freeOrderRuleApplied?: boolean;
+  subtotal?: number;
+  discountAmount?: number;
+  discountedSubtotal?: number;
+  deliveryFee?: number;
+  finalTotal?: number;
+  message?: string;
+}
+
+export interface PromotionAdminRecord {
+  id: string;
+  name: string;
+  code: string;
+  description: string;
+  discountAmount: number;
+  minOrderAmount: number;
+  maxDiscountAmount: number;
+  freeOrderUnder20: boolean;
+  oneTimePerCustomer: boolean;
+  requiresFbFollow: boolean;
+  active: boolean;
+  expiresAt: string;
+  expired?: boolean;
+  usageCount?: number;
+  totalDiscountGiven?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PromoRedemptionAdminRecord {
+  id: string;
+  promoId: string;
+  promoCode: string;
+  promoName: string;
+  userId: string;
+  customerName: string;
+  customerEmail: string;
+  orderCode: string;
+  subtotal: number;
+  discountAmount: number;
+  deliveryFee: number;
+  finalTotal: number;
+  fbFollowConfirmed: boolean;
+  fbVerificationStatus: 'PENDING' | 'VERIFIED' | 'REJECTED';
+  redeemedAt: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  adminNote?: string;
+}
+
+export interface PromoStatsSummary {
+  totalRedemptions: number;
+  totalDiscountsGiven: number;
+  activePromosCount: number;
+  pendingFbVerificationCount: number;
+}

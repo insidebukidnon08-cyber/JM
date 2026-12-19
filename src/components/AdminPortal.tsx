@@ -1,0 +1,3964 @@
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  BarChart3,
+  CheckCircle2,
+  Copy,
+  CreditCard,
+  Download,
+  ExternalLink,
+  Gift,
+  LayoutDashboard,
+  Lock,
+  LogOut,
+  Menu,
+  Package,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  ShoppingBag,
+  Tag,
+  Trash2,
+  Upload,
+  Users,
+  X,
+  XCircle,
+} from 'lucide-react';
+import type { User } from 'firebase/auth';
+import {
+  authFetch,
+  consumeRedirectSignInResult,
+  FIREBASE_PROJECT_ID,
+  formatFirebaseAuthError,
+  logOut,
+  signInWithGoogle,
+  signInWithGoogleRedirect,
+  type ParsedAuthError,
+} from '../lib/firebase';
+import {
+  approveOrderPaymentAdmin,
+  checkIsAdminRecord,
+  confirmCodPaymentAdmin,
+  deleteCategoryAdmin,
+  deleteProductAdmin,
+  fetchAllCustomersAdmin,
+  fetchAllOrdersAdmin,
+  fetchAllPaymentsAdmin,
+  fetchCategories,
+  fetchOrderItems,
+  fetchProducts,
+  formatFirestoreDate,
+  formatPhp,
+  rejectOrderPaymentAdmin,
+  saveBusinessSettingsAdmin,
+  saveCategoryAdmin,
+  saveProductAdmin,
+  seedCatalogToFirestore,
+  toDateObj,
+  updateOrderStatusAdmin,
+} from '../lib/firestoreStore';
+import { BUSINESS_LOGO_URL, PHOTO_SIZE_GUIDE } from '../data/seedCatalog';
+import {
+  DELIVERY_OPTION_LABELS,
+  ORDER_STATUSES,
+  PAYMENT_METHOD_LABELS,
+  PAYMENT_STATUSES,
+  type BusinessSettings,
+  type Category,
+  type CustomerProfile,
+  type OrderItemRecord,
+  type OrderRecord,
+  type OrderStatus,
+  type PaymentRecord,
+  type PaymentStatus,
+  type Product,
+  type PromoRedemptionAdminRecord,
+  type PromoStatsSummary,
+  type PromotionAdminRecord,
+} from '../types';
+
+type AdminTab =
+  | 'overview'
+  | 'orders'
+  | 'products'
+  | 'studio-rates'
+  | 'payments'
+  | 'promotions'
+  | 'customers'
+  | 'reports'
+  | 'settings';
+
+interface LedgerTransaction {
+  txnRef: string;
+  orderId: string;
+  orderCode: string;
+  userId: string;
+  customerName: string;
+  amountPhp: number;
+  status: 'PENDING' | 'PAID' | 'FAILED';
+  mode: string;
+  paymongoSessionId: string;
+  paymongoPaymentId?: string;
+  webhookVerified: boolean;
+  createdAt: string;
+  paidAt?: string;
+}
+
+interface WebhookLog {
+  eventId: string;
+  eventType: string;
+  orderCode?: string;
+  txnRef?: string;
+  signatureValid: boolean;
+  processedAt: string;
+}
+
+interface AdminPortalProps {
+  user: User | null;
+  settings: BusinessSettings;
+  onSettingsUpdated: (next: BusinessSettings) => void;
+  onCatalogUpdated: () => void;
+  onPromosUpdated?: () => void;
+  onExitAdmin: () => void;
+}
+
+export function AdminPortal({
+  user,
+  settings,
+  onSettingsUpdated,
+  onCatalogUpdated,
+  onPromosUpdated,
+  onExitAdmin,
+}: AdminPortalProps) {
+  const [checkingRole, setCheckingRole] = useState(true);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [passcodeRequired, setPasscodeRequired] = useState(false);
+  const [passcodeVerified, setPasscodeVerified] = useState(false);
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
+  const [signInIssue, setSignInIssue] = useState<ParsedAuthError | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [loadingData, setLoadingData] = useState(false);
+  const [actionMsg, setActionMsg] = useState('');
+  const [actionError, setActionError] = useState('');
+
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [customers, setCustomers] = useState<CustomerProfile[]>([]);
+  const [ledgerTxns, setLedgerTxns] = useState<LedgerTransaction[]>([]);
+  const [webhookLogs, setWebhookLogs] = useState<WebhookLog[]>([]);
+  const [paymongoLive, setPaymongoLive] = useState(false);
+  const [firestoreProductsCount, setFirestoreProductsCount] = useState<number>(0);
+
+  const [orderSearch, setOrderSearch] = useState('');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<string>('ALL');
+  const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
+  const [selectedOrderItems, setSelectedOrderItems] = useState<OrderItemRecord[]>([]);
+  const [editOrderStatus, setEditOrderStatus] = useState<OrderStatus>('PENDING');
+  const [editPaymentStatus, setEditPaymentStatus] = useState<PaymentStatus>('UNPAID');
+  const [editDeliveryFee, setEditDeliveryFee] = useState<number>(0);
+  const [editNotificationNote, setEditNotificationNote] = useState<string>('');
+  const [rejectReasonMap, setRejectReasonMap] = useState<Record<string, string>>({});
+  const [processingPaymentId, setProcessingPaymentId] = useState<string | null>(null);
+  const [savingOrder, setSavingOrder] = useState(false);
+
+  const [editingProduct, setEditingProduct] = useState<Partial<Product> | null>(null);
+  const [uploadingProdImg, setUploadingProdImg] = useState(false);
+  const [savingProduct, setSavingProduct] = useState(false);
+  const [newCatName, setNewCatName] = useState('');
+
+  const [selectedCustomer, setSelectedCustomer] = useState<CustomerProfile | null>(null);
+
+  const [settingsForm, setSettingsForm] = useState<BusinessSettings>(settings);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+
+  const [promotions, setPromotions] = useState<PromotionAdminRecord[]>([]);
+  const [promoRedemptions, setPromoRedemptions] = useState<PromoRedemptionAdminRecord[]>([]);
+  const [promoStats, setPromoStats] = useState<PromoStatsSummary>({
+    totalRedemptions: 0,
+    totalDiscountsGiven: 0,
+    activePromosCount: 0,
+    pendingFbVerificationCount: 0,
+  });
+  const [editingPromo, setEditingPromo] = useState<Partial<PromotionAdminRecord> | null>(null);
+  const [savingPromo, setSavingPromo] = useState(false);
+  const [promoModalError, setPromoModalError] = useState('');
+  const [verifyingRedemptionId, setVerifyingRedemptionId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSettingsForm(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    consumeRedirectSignInResult().catch((err) => {
+      setSignInIssue(formatFirebaseAuthError(err));
+    });
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function verifyAccess() {
+      setCheckingRole(true);
+      setAuthError('');
+      try {
+        let isPasscodeConfigured = false;
+        try {
+          const cfgResp = await fetch('/api/paymongo/config-status');
+          const contentType = cfgResp.headers.get('content-type') || '';
+          if (cfgResp.ok && contentType.includes('application/json')) {
+            const cfg = await cfgResp.json();
+            isPasscodeConfigured = Boolean(cfg?.adminPasscodeConfigured);
+          }
+        } catch {
+          // Backend config check unavailable; keep Firebase Auth admin verification active
+        }
+        if (active) {
+          setPasscodeRequired(isPasscodeConfigured);
+          if (!isPasscodeConfigured) setPasscodeVerified(true);
+        }
+
+        if (!user) {
+          if (active) setIsAdmin(false);
+          return;
+        }
+        const allowed = await checkIsAdminRecord(user.uid, user.email);
+        if (active) {
+          setIsAdmin(allowed);
+          if (allowed) setSignInIssue(null);
+        }
+      } catch (err) {
+        console.error('Admin check error:', err);
+        if (active) setIsAdmin(false);
+      } finally {
+        if (active) setCheckingRole(false);
+      }
+    }
+    verifyAccess();
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  const handleAdminGoogleSignIn = async () => {
+    setSigningIn(true);
+    setSignInIssue(null);
+    setAuthError('');
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setSignInIssue(formatFirebaseAuthError(err));
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleAdminGoogleRedirectSignIn = async () => {
+    setSigningIn(true);
+    setSignInIssue(null);
+    setAuthError('');
+    try {
+      await signInWithGoogleRedirect();
+    } catch (err) {
+      setSignInIssue(formatFirebaseAuthError(err));
+      setSigningIn(false);
+    }
+  };
+
+  const handleCopyHostname = async (hostname: string) => {
+    try {
+      await navigator.clipboard.writeText(hostname);
+      setCopiedHost(true);
+      setTimeout(() => setCopiedHost(false), 2000);
+    } catch {
+      // Clipboard write unavailable
+    }
+  };
+
+  const loadAdminData = useCallback(async () => {
+    if (!user || !isAdmin || (passcodeRequired && !passcodeVerified)) return;
+    setLoadingData(true);
+    try {
+      const [ordList, prodList, catList, payList, custList] = await Promise.all([
+        fetchAllOrdersAdmin(),
+        fetchProducts(true),
+        fetchCategories(true),
+        fetchAllPaymentsAdmin(),
+        fetchAllCustomersAdmin(),
+      ]);
+      setOrders(ordList);
+      setProducts(prodList);
+      setFirestoreProductsCount(prodList.length);
+      setCategories(catList);
+      setPayments(payList);
+      setCustomers(custList);
+
+      try {
+        const ledgerResp = await authFetch('/api/admin/paymongo-ledger');
+        if (ledgerResp.ok) {
+          const ledgerJson = await ledgerResp.json();
+          setLedgerTxns(ledgerJson.transactions || []);
+          setWebhookLogs(ledgerJson.webhookLogs || []);
+          setPaymongoLive(Boolean(ledgerJson.liveConfigured));
+        }
+      } catch {
+        // ledger endpoint unavailable
+      }
+      try {
+        const promoResp = await authFetch('/api/admin/promos');
+        if (promoResp.ok) {
+          const promoJson = await promoResp.json();
+          setPromotions(promoJson.promotions || []);
+          setPromoRedemptions(promoJson.redemptions || []);
+          if (promoJson.stats) {
+            setPromoStats(promoJson.stats);
+          }
+        }
+      } catch {
+        // promos endpoint unavailable
+      }
+    } finally {
+      setLoadingData(false);
+    }
+  }, [user, isAdmin, passcodeRequired, passcodeVerified]);
+
+  useEffect(() => {
+    loadAdminData();
+  }, [loadAdminData]);
+
+  const handlePasscodeSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    try {
+      const resp = await authFetch('/api/admin/verify-passcode', {
+        method: 'POST',
+        body: JSON.stringify({ passcode: passcodeInput }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        throw new Error(json?.error || 'Incorrect admin passcode');
+      }
+      setPasscodeVerified(true);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Verification failed');
+    }
+  };
+
+  const metrics = useMemo(() => {
+    const validOrders = orders.filter((o) => o.orderStatus !== 'CANCELLED');
+    const totalSales = validOrders
+      .filter((o) => o.paymentStatus === 'PAID' || o.orderStatus === 'COMPLETED')
+      .reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
+    const pendingVerification = validOrders.filter(
+      (o) => o.paymentStatus === 'PENDING VERIFICATION',
+    ).length;
+    const pendingPayments = validOrders.filter(
+      (o) => o.paymentStatus === 'UNPAID' || o.paymentStatus === 'PENDING' || o.paymentStatus === 'PENDING VERIFICATION',
+    ).length;
+    const paidOrders = validOrders.filter((o) => o.paymentStatus === 'PAID').length;
+    const processingOrders = validOrders.filter((o) =>
+      ['PAYMENT CONFIRMED', 'PROCESSING', 'DESIGNING', 'PRINTING'].includes(o.orderStatus),
+    ).length;
+    const completedOrders = orders.filter((o) => o.orderStatus === 'COMPLETED').length;
+
+    const now = Date.now();
+    const dayMs = 24 * 60 * 60 * 1000;
+    const dailySales = validOrders
+      .filter((o) => {
+        const d = toDateObj(o.createdAt);
+        return d && now - d.getTime() <= dayMs && (o.paymentStatus === 'PAID' || o.orderStatus === 'COMPLETED');
+      })
+      .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+    const weeklySales = validOrders
+      .filter((o) => {
+        const d = toDateObj(o.createdAt);
+        return d && now - d.getTime() <= 7 * dayMs && (o.paymentStatus === 'PAID' || o.orderStatus === 'COMPLETED');
+      })
+      .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+    const monthlySales = validOrders
+      .filter((o) => {
+        const d = toDateObj(o.createdAt);
+        return d && now - d.getTime() <= 30 * dayMs && (o.paymentStatus === 'PAID' || o.orderStatus === 'COMPLETED');
+      })
+      .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+
+    return {
+      totalOrders: orders.length,
+      totalSales,
+      pendingVerification,
+      pendingPayments,
+      paidOrders,
+      processingOrders,
+      completedOrders,
+      dailySales,
+      weeklySales,
+      monthlySales,
+    };
+  }, [orders]);
+
+  const bestSellers = useMemo(() => {
+    const counts: Record<string, { name: string; count: number; revenue: number }> = {};
+    for (const o of orders) {
+      if (o.orderStatus === 'CANCELLED') continue;
+      const key = o.paymentMethod;
+      if (!counts[key]) {
+        counts[key] = {
+          name: PAYMENT_METHOD_LABELS[key] || key,
+          count: 0,
+          revenue: 0,
+        };
+      }
+      counts[key].count += 1;
+      counts[key].revenue += Number(o.totalAmount || 0);
+    }
+    return Object.values(counts).sort((a, b) => b.revenue - a.revenue);
+  }, [orders]);
+
+  const handleSeedCatalog = async () => {
+    setActionMsg('');
+    await seedCatalogToFirestore();
+    await loadAdminData();
+    onCatalogUpdated();
+    setActionMsg('Default printing services and categories synced to Firestore.');
+  };
+
+  const handleOpenOrder = async (order: OrderRecord) => {
+    setSelectedOrder(order);
+    setEditOrderStatus(order.orderStatus);
+    setEditPaymentStatus(order.paymentStatus);
+    setEditDeliveryFee(Number(order.deliveryFee || 0));
+    setEditNotificationNote(order.customerNotification || '');
+    setSelectedOrderItems([]);
+    const items = await fetchOrderItems(order.id);
+    setSelectedOrderItems(items);
+  };
+
+  const handleSaveOrderStatus = async () => {
+    if (!selectedOrder) return;
+    setSavingOrder(true);
+    const discountedSubtotal = Math.max(
+      0,
+      Number(selectedOrder.subtotal || 0) - Number(selectedOrder.discountAmount || 0),
+    );
+    const updatedTotal = discountedSubtotal + Number(editDeliveryFee || 0);
+    try {
+      await updateOrderStatusAdmin({
+        orderId: selectedOrder.id,
+        orderCode: selectedOrder.orderCode,
+        orderStatus: editOrderStatus,
+        paymentStatus: editPaymentStatus,
+        deliveryFee: Number(editDeliveryFee || 0),
+        totalAmount: updatedTotal,
+        deliveryFeeConfirmed: true,
+        customerNotification: editNotificationNote,
+      });
+      await loadAdminData();
+      setSelectedOrder((prev) =>
+        prev
+          ? {
+              ...prev,
+              orderStatus: editOrderStatus,
+              paymentStatus: editPaymentStatus,
+              deliveryFee: Number(editDeliveryFee || 0),
+              totalAmount: updatedTotal,
+              deliveryFeeConfirmed: true,
+              customerNotification: editNotificationNote,
+            }
+          : null,
+      );
+      setActionMsg(`Order ${selectedOrder.orderCode} updated.`);
+    } finally {
+      setSavingOrder(false);
+    }
+  };
+
+  const handleApprovePayment = async (order: OrderRecord) => {
+    if (!user) return;
+    setActionError('');
+    setProcessingPaymentId(order.id);
+    try {
+      await approveOrderPaymentAdmin({
+        orderId: order.id,
+        orderCode: order.orderCode,
+        userId: order.userId,
+        adminEmail: user.email || 'admin',
+      });
+      await loadAdminData();
+      setActionMsg(`Approved payment for ${order.orderCode}. Order is now PAID & PAYMENT CONFIRMED.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to approve payment.');
+    } finally {
+      setProcessingPaymentId(null);
+    }
+  };
+
+  const handleRejectPayment = async (order: OrderRecord) => {
+    if (!user) return;
+    setActionError('');
+    setProcessingPaymentId(order.id);
+    const reason =
+      (rejectReasonMap[order.id] || '').trim() ||
+      'Invalid or unclear receipt. Please re-upload a valid screenshot or contact us on Messenger.';
+    try {
+      await rejectOrderPaymentAdmin({
+        orderId: order.id,
+        orderCode: order.orderCode,
+        userId: order.userId,
+        adminEmail: user.email || 'admin',
+        reason,
+      });
+      await loadAdminData();
+      setActionMsg(`Rejected payment for ${order.orderCode}. Customer has been notified.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to reject payment.');
+    } finally {
+      setProcessingPaymentId(null);
+    }
+  };
+
+  const handleConfirmCodPayment = async (order: OrderRecord) => {
+    if (!user) return;
+    setActionError('');
+    setProcessingPaymentId(order.id);
+    try {
+      await confirmCodPaymentAdmin({
+        orderId: order.id,
+        orderCode: order.orderCode,
+        adminEmail: user.email || 'admin',
+      });
+      await loadAdminData();
+      setActionMsg(`Confirmed cash payment collected for ${order.orderCode}.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to confirm COD payment.');
+    } finally {
+      setProcessingPaymentId(null);
+    }
+  };
+
+  const handleProductImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !editingProduct) return;
+    const formData = new FormData();
+    formData.append('file', file);
+    setUploadingProdImg(true);
+    try {
+      const resp = await authFetch('/api/uploads/product-image', {
+        method: 'POST',
+        body: formData,
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json?.error || 'Image upload failed');
+      setEditingProduct((prev) => (prev ? { ...prev, imageUrl: json.fileUrl } : null));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to upload product image');
+    } finally {
+      setUploadingProdImg(false);
+    }
+  };
+
+  const handleSaveProduct = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingProduct) return;
+    const cat = categories.find((c) => c.id === editingProduct.categoryId) || categories[0];
+    if (!cat) {
+      setActionError('Please create a category first.');
+      return;
+    }
+    setSavingProduct(true);
+    try {
+      await saveProductAdmin({
+        id: editingProduct.id,
+        name: String(editingProduct.name || ''),
+        slug: String(editingProduct.slug || ''),
+        categoryId: cat.id,
+        categoryName: cat.name,
+        description: String(editingProduct.description || ''),
+        basePrice: Number(editingProduct.basePrice || 0),
+        unitLabel: String(editingProduct.unitLabel || 'per piece'),
+        imageUrl: editingProduct.imageUrl || '',
+        turnaround: editingProduct.turnaround || '',
+        specHint: editingProduct.specHint || '',
+        importantNote: editingProduct.importantNote || '',
+        priceOptions: editingProduct.priceOptions || [],
+        sizeGuide: editingProduct.sizeGuide || [],
+        popular: Boolean(editingProduct.popular),
+        active: editingProduct.active !== false,
+      });
+      setEditingProduct(null);
+      await loadAdminData();
+      onCatalogUpdated();
+      setActionMsg('Studio rate & service details saved successfully.');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to save service rates.');
+    } finally {
+      setSavingProduct(false);
+    }
+  };
+
+  const handleDeleteProduct = async (prod: Product) => {
+    await deleteProductAdmin(prod.id);
+    await loadAdminData();
+    onCatalogUpdated();
+    setActionMsg(`Removed "${prod.name}".`);
+  };
+
+  const handleAddCategory = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newCatName.trim()) return;
+    await saveCategoryAdmin({
+      name: newCatName.trim(),
+      slug: newCatName
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-'),
+      sortOrder: categories.length + 1,
+      active: true,
+    });
+    setNewCatName('');
+    await loadAdminData();
+    onCatalogUpdated();
+  };
+
+  // Legacy PayMongo sync unused after manual verification update; keep placeholder clean
+  void ledgerTxns;
+  void webhookLogs;
+  void paymongoLive;
+
+  const handleSavePromo = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingPromo) return;
+    setPromoModalError('');
+    setSavingPromo(true);
+    try {
+      const isEdit = Boolean(editingPromo.id);
+      const endpoint = isEdit ? `/api/admin/promos/${editingPromo.id}` : '/api/admin/promos';
+      const resp = await authFetch(endpoint, {
+        method: isEdit ? 'PATCH' : 'POST',
+        body: JSON.stringify({
+          name: editingPromo.name,
+          code: editingPromo.code,
+          description: editingPromo.description || '',
+          discountAmount: Number(editingPromo.discountAmount ?? 20),
+          minOrderAmount: Number(editingPromo.minOrderAmount ?? 1),
+          maxDiscountAmount: Number(editingPromo.maxDiscountAmount ?? 20),
+          freeOrderUnder20: editingPromo.freeOrderUnder20 !== false,
+          oneTimePerCustomer: editingPromo.oneTimePerCustomer !== false,
+          requiresFbFollow: editingPromo.requiresFbFollow !== false,
+          active: editingPromo.active !== false,
+          expiresAt: editingPromo.expiresAt,
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        throw new Error(json?.error || 'Failed to save promo code');
+      }
+      setEditingPromo(null);
+      await loadAdminData();
+      onPromosUpdated?.();
+      setActionMsg(isEdit ? 'Promotion updated successfully.' : 'New promo code created.');
+    } catch (err) {
+      setPromoModalError(err instanceof Error ? err.message : 'Unable to save promo code');
+    } finally {
+      setSavingPromo(false);
+    }
+  };
+
+  const handleTogglePromoActive = async (promo: PromotionAdminRecord) => {
+    setActionError('');
+    try {
+      const resp = await authFetch(`/api/admin/promos/${promo.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ active: !promo.active }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json?.error || 'Failed to update promo status');
+      await loadAdminData();
+      onPromosUpdated?.();
+      setActionMsg(`Promo ${promo.code} ${!promo.active ? 'enabled' : 'disabled'}.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update promo status');
+    }
+  };
+
+  const handleDeletePromo = async (promo: PromotionAdminRecord) => {
+    setActionError('');
+    try {
+      const resp = await authFetch(`/api/admin/promos/${promo.id}`, {
+        method: 'DELETE',
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json?.error || 'Failed to delete promo');
+      await loadAdminData();
+      onPromosUpdated?.();
+      setActionMsg(`Deleted promo code ${promo.code}.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to delete promo');
+    }
+  };
+
+  const handleVerifyFbFollow = async (
+    redemption: PromoRedemptionAdminRecord,
+    status: 'VERIFIED' | 'REJECTED',
+  ) => {
+    setActionError('');
+    setVerifyingRedemptionId(redemption.id);
+    try {
+      const resp = await authFetch(`/api/admin/promos/redemptions/${redemption.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ fbVerificationStatus: status }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json?.error || 'Failed to update Facebook follow verification');
+      await loadAdminData();
+      setActionMsg(
+        `Facebook follow status for ${redemption.customerName} (${redemption.orderCode}) marked ${status}.`,
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Failed to update Facebook follow verification',
+      );
+    } finally {
+      setVerifyingRedemptionId(null);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const headers = [
+      'Order Code',
+      'Customer Name',
+      'Email',
+      'Phone',
+      'Fulfillment',
+      'Payment Method',
+      'Payment Status',
+      'Order Status',
+      'Subtotal',
+      'Promo Code',
+      'Discount',
+      'Delivery Fee',
+      'Total Amount',
+      'Created At',
+    ];
+    const rows = orders.map((o) => [
+      o.orderCode,
+      o.customerName,
+      o.customerEmail,
+      o.customerPhone,
+      o.fulfillmentType,
+      o.paymentMethod,
+      o.paymentStatus,
+      o.orderStatus,
+      o.subtotal,
+      o.promoCode || '',
+      o.discountAmount || 0,
+      o.deliveryFee,
+      o.totalAmount,
+      formatFirestoreDate(o.createdAt),
+    ]);
+    const csv = [headers, ...rows]
+      .map((row) =>
+        row.map((val) => `"${String(val ?? '').replace(/"/g, '""')}"`).join(','),
+      )
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `jms-sales-report-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleLogoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const formData = new FormData();
+    formData.append('file', file);
+    setUploadingLogo(true);
+    try {
+      const resp = await authFetch('/api/uploads/product-image', {
+        method: 'POST',
+        body: formData,
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json?.error || 'Logo upload failed');
+      setSettingsForm((prev) => ({ ...prev, logoUrl: json.fileUrl }));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to upload logo');
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingSettings(true);
+    setActionError('');
+    try {
+      await saveBusinessSettingsAdmin(settingsForm);
+      onSettingsUpdated(settingsForm);
+      setActionMsg('Storefront & Studio Rates settings saved.');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to save settings.');
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  if (checkingRole) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center p-6">
+        <p className="text-sm font-medium text-[#89818A]">Verifying administrator credentials...</p>
+      </div>
+    );
+  }
+
+  if (!user || !isAdmin || (passcodeRequired && !passcodeVerified)) {
+    return (
+      <div className="min-h-[80vh] bg-[#FFF9FC] flex items-center justify-center px-4 py-12">
+        <div className="max-w-md w-full pink-card rounded-[28px] p-8 space-y-6">
+          <div className="flex items-center gap-3.5">
+            <img
+              src={settings.logoUrl || BUSINESS_LOGO_URL}
+              alt="JM's Layout and Printing Services"
+              referrerPolicy="no-referrer"
+              className="w-12 h-12 rounded-full object-cover border-2 border-[#F8A8C5]"
+            />
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#F43F78]">
+                Restricted Access
+              </p>
+              <h1 className="text-xl font-semibold text-[#29232A]">Admin Portal Login</h1>
+            </div>
+          </div>
+
+          {!user ? (
+            <div className="space-y-4">
+              <p className="text-sm text-[#89818A] leading-relaxed">
+                Sign in with your authorized administrator Google account to manage orders, printing services, GCash transactions, and store settings.
+              </p>
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={handleAdminGoogleSignIn}
+                className="w-full py-3.5 px-6 rounded-full pink-btn-primary text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-60"
+              >
+                <Lock className="w-4 h-4" />
+                <span>{signingIn ? 'Opening Google Sign-In...' : 'Sign in with Admin Google Account'}</span>
+              </button>
+
+              {signInIssue && (
+                <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-800 space-y-2.5 leading-relaxed">
+                  <p className="font-semibold">Sign-in could not be completed</p>
+                  <p>{signInIssue.message}</p>
+                  {signInIssue.needsAuthorizedDomain && signInIssue.hostname && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex items-center justify-between gap-2 bg-white border border-red-200 rounded-xl px-3 py-2">
+                        <code className="text-[11px] font-mono text-[#29232A] truncate">
+                          {signInIssue.hostname}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyHostname(signInIssue.hostname)}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#F43F78] shrink-0"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>{copiedHost ? 'Copied!' : 'Copy'}</span>
+                        </button>
+                      </div>
+                      <a
+                        href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#F43F78] hover:underline"
+                      >
+                        <span>Open Firebase Authentication → Authorized Domains</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    </div>
+                  )}
+                  {signInIssue.needsRedirectFallback && (
+                    <button
+                      type="button"
+                      disabled={signingIn}
+                      onClick={handleAdminGoogleRedirectSignIn}
+                      className="w-full py-2.5 px-4 rounded-full bg-white border border-red-200 text-xs font-semibold text-[#29232A] hover:bg-red-100/60"
+                    >
+                      Sign in via Redirect Instead
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : !isAdmin ? (
+            <div className="space-y-4">
+              <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-800 leading-relaxed space-y-1">
+                <p>
+                  The account <strong>{user.email}</strong> does not have administrator privileges.
+                </p>
+                <p className="text-[11px] text-red-700">
+                  Please sign in with the authorized administrator account (<strong>mjay63510@gmail.com</strong>).
+                </p>
+              </div>
+              {signInIssue && (
+                <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-800 leading-relaxed">
+                  {signInIssue.message}
+                </div>
+              )}
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  disabled={signingIn}
+                  onClick={handleAdminGoogleSignIn}
+                  className="flex-1 py-2.5 px-4 rounded-full pink-btn-primary text-xs font-medium disabled:opacity-60"
+                >
+                  {signingIn ? 'Switching...' : 'Switch Google Account'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => logOut()}
+                  className="py-2.5 px-4 rounded-full border border-[#FCE4EC] text-xs font-medium text-[#29232A] hover:bg-[#FCE4EC]/40"
+                >
+                  Sign Out
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={handlePasscodeSubmit} className="space-y-4">
+              <p className="text-sm text-[#89818A]">
+                Signed in as <strong className="text-[#29232A]">{user.email}</strong>. Enter your secondary admin passcode to unlock the dashboard.
+              </p>
+              <input
+                type="password"
+                required
+                value={passcodeInput}
+                onChange={(e) => setPasscodeInput(e.target.value)}
+                placeholder="Admin Portal Passcode"
+                className="w-full rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#F43F78]"
+              />
+              {authError && <p className="text-xs font-medium text-red-600">{authError}</p>}
+              <button
+                type="submit"
+                className="w-full py-3 px-5 rounded-full pink-btn-primary text-sm font-medium"
+              >
+                Unlock Admin Dashboard
+              </button>
+            </form>
+          )}
+
+          <div className="pt-4 border-t border-[#FCE4EC] text-center">
+            <button
+              type="button"
+              onClick={onExitAdmin}
+              className="text-xs font-medium text-[#89818A] hover:text-[#F43F78]"
+            >
+              ← Return to Customer Storefront
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const filteredOrders = orders.filter((o) => {
+    const matchesStatus = orderStatusFilter === 'ALL' || o.orderStatus === orderStatusFilter;
+    const q = orderSearch.trim().toLowerCase();
+    const matchesQuery =
+      !q ||
+      o.orderCode.toLowerCase().includes(q) ||
+      o.customerName.toLowerCase().includes(q) ||
+      o.customerEmail.toLowerCase().includes(q) ||
+      o.customerPhone.toLowerCase().includes(q);
+    return matchesStatus && matchesQuery;
+  });
+
+  const navTabs: { id: AdminTab; label: string; icon: typeof LayoutDashboard }[] = [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'orders', label: 'Orders', icon: ShoppingBag },
+    { id: 'studio-rates', label: 'Official Studio Rates', icon: Tag },
+    { id: 'payments', label: 'Payment & Delivery', icon: CreditCard },
+    { id: 'promotions', label: 'Promotions', icon: Gift },
+    { id: 'products', label: 'Products & Services', icon: Package },
+    { id: 'customers', label: 'Customers', icon: Users },
+    { id: 'reports', label: 'Sales Reports', icon: BarChart3 },
+    { id: 'settings', label: 'Website Settings', icon: Settings },
+  ];
+
+  return (
+    <div className="min-h-[calc(100vh-4rem)] bg-[#FFF9FC] flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex w-64 bg-white border-r border-[#FCE4EC] flex-col justify-between shrink-0">
+        <div className="p-4 space-y-6">
+          <div className="px-2 pt-1">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-[#F43F78]">
+              Admin Console
+            </p>
+            <p className="text-sm font-semibold text-[#29232A] truncate mt-0.5">{user.email}</p>
+          </div>
+
+          <nav className="space-y-1.5">
+            {navTabs.map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-full text-sm font-medium transition-all ${
+                    active
+                      ? 'pink-btn-primary'
+                      : 'text-[#89818A] hover:bg-[#FCE4EC]/50 hover:text-[#29232A]'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{tab.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="p-4 border-t border-[#FCE4EC] space-y-2">
+          <button
+            type="button"
+            onClick={onExitAdmin}
+            className="w-full px-4 py-2 rounded-full text-xs font-medium text-[#29232A] hover:bg-[#FCE4EC]/50 text-left"
+          >
+            View Customer Storefront
+          </button>
+          <button
+            type="button"
+            onClick={() => logOut()}
+            className="w-full flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium text-[#F43F78] hover:bg-[#FCE4EC]/40"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Sign Out</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Sidebar Drawer */}
+      {sidebarOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex bg-[#29232A]/45 backdrop-blur-xs">
+          <div className="w-68 bg-white h-full p-5 flex flex-col justify-between rounded-r-[28px]">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-[#29232A]">Admin Navigation</span>
+                <button type="button" onClick={() => setSidebarOpen(false)} className="p-1.5">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <nav className="space-y-1.5">
+                {navTabs.map((tab) => {
+                  const Icon = tab.icon;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(tab.id);
+                        setSidebarOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-full text-sm font-medium ${
+                        activeTab === tab.id
+                          ? 'pink-btn-primary'
+                          : 'text-[#89818A] hover:bg-[#FCE4EC]/50'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+            <button
+              type="button"
+              onClick={() => logOut()}
+              className="flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#F43F78]"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <div className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#FCE4EC]">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              className="lg:hidden p-2 rounded-full border border-[#FCE4EC] bg-white text-[#29232A]"
+              aria-label="Open admin menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <p className="text-xs text-[#89818A]">
+              JM&apos;s Admin /{' '}
+              <span className="text-[#29232A] font-semibold">
+                {navTabs.find((t) => t.id === activeTab)?.label}
+              </span>
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            {firestoreProductsCount === 0 && (
+              <button
+                type="button"
+                onClick={handleSeedCatalog}
+                className="pink-btn-primary px-4 py-2 rounded-full text-xs font-medium whitespace-nowrap shrink-0"
+              >
+                Sync Default 13 Services
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={loadAdminData}
+              disabled={loadingData}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-[#FCE4EC] bg-white hover:border-[#F8A8C5] text-xs font-medium text-[#29232A] whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-[#F43F78] ${loadingData ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+          </div>
+        </div>
+
+        {actionMsg && (
+          <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-800 flex items-center justify-between">
+            <span>{actionMsg}</span>
+            <button type="button" onClick={() => setActionMsg('')} className="text-emerald-700 font-semibold">
+              Dismiss
+            </button>
+          </div>
+        )}
+        {actionError && (
+          <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-xs font-medium text-red-800 flex items-center justify-between">
+            <span>{actionError}</span>
+            <button type="button" onClick={() => setActionError('')} className="text-red-700 font-semibold">
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* 1. OVERVIEW TAB */}
+        {activeTab === 'overview' && (
+          <div className="space-y-6">
+            {metrics.pendingVerification > 0 && (
+              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-amber-900">
+                  <p className="font-semibold text-sm">
+                    {metrics.pendingVerification} Online Payment Receipt(s) Pending Verification
+                  </p>
+                  <p className="mt-0.5">
+                    Review uploaded GCash / MariBank screenshots before approving and marking orders as PAID.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('payments')}
+                  className="pink-btn-primary px-4 py-2 rounded-full text-xs font-medium"
+                >
+                  Review Receipts Now
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
+              {[
+                { label: 'Total Orders', value: String(metrics.totalOrders) },
+                { label: 'Total Sales', value: formatPhp(metrics.totalSales) },
+                { label: 'Pending Verifications', value: String(metrics.pendingVerification) },
+                { label: 'Paid Orders', value: String(metrics.paidOrders) },
+                { label: 'Processing', value: String(metrics.processingOrders) },
+                { label: 'Completed', value: String(metrics.completedOrders) },
+              ].map((stat) => (
+                <div key={stat.label} className="pink-card rounded-2xl p-4">
+                  <p className="text-[11px] font-medium text-[#89818A]">{stat.label}</p>
+                  <p className="text-xl font-semibold font-mono tabular-nums text-[#29232A] mt-1.5">
+                    {stat.value}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            <div className="pink-card rounded-[24px] overflow-hidden">
+              <div className="px-6 py-4 border-b border-[#FCE4EC] flex items-center justify-between">
+                <h2 className="text-base font-semibold text-[#29232A]">Recent Transactions</h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('orders')}
+                  className="text-xs font-medium text-[#F43F78] hover:underline"
+                >
+                  Manage All Orders →
+                </button>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#FFF9FC] border-b border-[#FCE4EC] text-[#89818A] uppercase">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Order ID</th>
+                      <th className="px-4 py-3 font-semibold">Customer</th>
+                      <th className="px-4 py-3 font-semibold">Order Status</th>
+                      <th className="px-4 py-3 font-semibold">Payment</th>
+                      <th className="px-4 py-3 font-semibold text-right">Amount</th>
+                      <th className="px-4 py-3 font-semibold">Date</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#FCE4EC]/70">
+                    {orders.slice(0, 8).map((order) => (
+                      <tr
+                        key={order.id}
+                        onClick={() => {
+                          setActiveTab('orders');
+                          handleOpenOrder(order);
+                        }}
+                        className="hover:bg-[#FCE4EC]/25 cursor-pointer"
+                      >
+                        <td className="px-4 py-3 font-mono font-semibold text-[#F43F78]">
+                          {order.orderCode}
+                        </td>
+                        <td className="px-4 py-3 text-[#29232A] font-medium">
+                          {order.customerName}
+                        </td>
+                        <td className="px-4 py-3 text-[#29232A]">{order.orderStatus}</td>
+                        <td className="px-4 py-3 font-semibold">
+                          <span
+                            className={
+                              order.paymentStatus === 'PAID'
+                                ? 'text-emerald-700'
+                                : order.paymentStatus === 'FAILED'
+                                  ? 'text-red-600'
+                                  : 'text-[#F43F78]'
+                            }
+                          >
+                            {order.paymentStatus}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold text-[#29232A]">
+                          {formatPhp(order.totalAmount)}
+                        </td>
+                        <td className="px-4 py-3 text-[#89818A]">
+                          {formatFirestoreDate(order.createdAt)}
+                        </td>
+                      </tr>
+                    ))}
+                    {orders.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="px-4 py-10 text-center text-[#89818A]">
+                          No orders placed yet. Orders from the storefront will appear here automatically.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 2. ORDER MANAGEMENT TAB */}
+        {activeTab === 'orders' && (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row gap-3 justify-between">
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-4 h-4 text-[#89818A] absolute left-4 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={orderSearch}
+                  onChange={(e) => setOrderSearch(e.target.value)}
+                  placeholder="Search Order ID, customer name, email, or phone..."
+                  className="w-full pl-10 pr-4 py-2.5 rounded-full border border-[#FCE4EC] bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#F43F78]"
+                />
+              </div>
+              <select
+                value={orderStatusFilter}
+                onChange={(e) => setOrderStatusFilter(e.target.value)}
+                className="rounded-full border border-[#FCE4EC] bg-white px-4 py-2.5 text-sm text-[#29232A] focus:outline-none focus:ring-2 focus:ring-[#F43F78]"
+              >
+                <option value="ALL">All Statuses ({orders.length})</option>
+                {ORDER_STATUSES.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="pink-card rounded-[24px] overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#FFF9FC] border-b border-[#FCE4EC] text-[#89818A] uppercase">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Order ID</th>
+                      <th className="px-4 py-3 font-semibold">Customer</th>
+                      <th className="px-4 py-3 font-semibold">Fulfillment</th>
+                      <th className="px-4 py-3 font-semibold">Payment</th>
+                      <th className="px-4 py-3 font-semibold">Status</th>
+                      <th className="px-4 py-3 font-semibold text-right">Total</th>
+                      <th className="px-4 py-3 font-semibold text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#FCE4EC]/70">
+                    {filteredOrders.map((order) => (
+                      <tr key={order.id} className="hover:bg-[#FCE4EC]/20">
+                        <td className="px-4 py-3 font-mono font-semibold text-[#29232A]">
+                          {order.orderCode}
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-[#29232A]">{order.customerName}</p>
+                          <p className="text-[#89818A]">{order.customerPhone}</p>
+                        </td>
+                        <td className="px-4 py-3 text-[#89818A]">
+                          {order.deliveryOption
+                            ? DELIVERY_OPTION_LABELS[order.deliveryOption]
+                            : order.fulfillmentType}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`font-semibold ${
+                              order.paymentStatus === 'PAID'
+                                ? 'text-emerald-700'
+                                : order.paymentStatus === 'PENDING VERIFICATION'
+                                  ? 'text-amber-700'
+                                  : order.paymentStatus === 'REJECTED'
+                                    ? 'text-red-600'
+                                    : 'text-[#F43F78]'
+                            }`}
+                          >
+                            {order.paymentStatus}
+                          </span>
+                          <span className="text-[#89818A]">
+                            {' '}· {PAYMENT_METHOD_LABELS[order.paymentMethod] || order.paymentMethod}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 font-semibold text-[#F43F78]">
+                          {order.orderStatus}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold text-[#29232A]">
+                          {formatPhp(order.totalAmount)}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenOrder(order)}
+                            className="pink-btn-primary px-3.5 py-1.5 rounded-full font-medium"
+                          >
+                            Manage
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {filteredOrders.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-10 text-center text-[#89818A]">
+                          No orders match your search or status filter.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {selectedOrder && (
+              <div className="fixed inset-0 z-50 bg-[#29232A]/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+                <div className="bg-white border border-[#FCE4EC] rounded-[28px] max-w-2xl w-full p-6 space-y-5 shadow-2xl my-auto">
+                  <div className="flex items-start justify-between border-b border-[#FCE4EC] pb-4">
+                    <div>
+                      <p className="text-xs font-mono text-[#F43F78] font-semibold">
+                        {selectedOrder.orderCode}
+                      </p>
+                      <h3 className="text-lg font-semibold text-[#29232A] mt-0.5">
+                        {selectedOrder.customerName}
+                      </h3>
+                      <p className="text-xs text-[#89818A]">
+                        {selectedOrder.customerEmail} · {selectedOrder.customerPhone}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOrder(null)}
+                      className="p-2 rounded-full hover:bg-[#FCE4EC]/50"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs bg-[#FFF9FC] p-4 rounded-2xl border border-[#FCE4EC]">
+                    <div>
+                      <p className="text-[#89818A]">Delivery / Pickup Option</p>
+                      <p className="font-semibold text-[#29232A] mt-0.5">
+                        {selectedOrder.deliveryOption
+                          ? DELIVERY_OPTION_LABELS[selectedOrder.deliveryOption]
+                          : selectedOrder.fulfillmentType}
+                      </p>
+                      <p className="text-[#89818A] mt-0.5">{selectedOrder.deliveryAddress}</p>
+                    </div>
+                    <div>
+                      <p className="text-[#89818A]">Payment Method &amp; Notes</p>
+                      <p className="font-semibold text-[#29232A] mt-0.5">
+                        {PAYMENT_METHOD_LABELS[selectedOrder.paymentMethod] || selectedOrder.paymentMethod}
+                      </p>
+                      <p className="text-[#89818A] mt-0.5">
+                        Notes: {selectedOrder.orderNotes || 'None'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {(selectedOrder.promoCode || Number(selectedOrder.discountAmount || 0) > 0) && (
+                    <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-semibold text-emerald-900">
+                          Promo Applied: {selectedOrder.promoCode || 'CHRISTMAS PROMO'}
+                        </p>
+                        <p className="text-emerald-800 mt-0.5">
+                          Customer confirmed Facebook Page follow:{' '}
+                          <strong>{selectedOrder.fbFollowConfirmed ? 'Yes' : 'No'}</strong>
+                        </p>
+                      </div>
+                      <span className="font-mono font-bold text-emerald-700">
+                        -{formatPhp(Number(selectedOrder.discountAmount || 0))}
+                      </span>
+                    </div>
+                  )}
+
+                  {selectedOrder.receiptUrl && (
+                    <div className="p-4 rounded-2xl bg-[#FFF9FC] border border-[#F8A8C5] space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-[#29232A]">
+                          Uploaded Payment Receipt ({selectedOrder.receiptFileName || 'Receipt'})
+                        </span>
+                        <a
+                          href={selectedOrder.receiptUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[#F43F78] font-semibold hover:underline"
+                        >
+                          <span>Open Full Receipt</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                      {selectedOrder.receiptMimeType?.startsWith('image/') && (
+                        <img
+                          src={selectedOrder.receiptUrl}
+                          alt="Uploaded payment receipt"
+                          className="max-h-56 rounded-xl border border-[#FCE4EC] bg-white object-contain"
+                        />
+                      )}
+                      {selectedOrder.paymentStatus !== 'PAID' && (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={processingPaymentId === selectedOrder.id}
+                            onClick={() => handleApprovePayment(selectedOrder).then(() => setSelectedOrder(null))}
+                            className="px-4 py-2 rounded-full bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
+                          >
+                            Approve Payment (Mark PAID)
+                          </button>
+                          <button
+                            type="button"
+                            disabled={processingPaymentId === selectedOrder.id}
+                            onClick={() => handleRejectPayment(selectedOrder).then(() => setSelectedOrder(null))}
+                            className="px-4 py-2 rounded-full bg-red-600 text-white text-xs font-semibold hover:bg-red-700"
+                          >
+                            Reject Payment
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-[#89818A]">
+                      Order Items, Specifications &amp; Uploaded Designs
+                    </p>
+                    <div className="space-y-2 max-h-48 overflow-y-auto">
+                      {selectedOrderItems.map((item) => (
+                        <div
+                          key={item.id}
+                          className="p-3.5 rounded-2xl border border-[#FCE4EC] text-xs flex justify-between gap-3"
+                        >
+                          <div className="space-y-1">
+                            <p className="font-semibold text-[#29232A]">
+                              {item.productName} × {item.quantity}
+                            </p>
+                            {item.specifications && (
+                              <p className="text-[#89818A]">Specs: {item.specifications}</p>
+                            )}
+                            {item.fileUrl && (
+                              <a
+                                href={item.fileUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[#F43F78] font-medium hover:underline"
+                              >
+                                <span>Download: {item.fileName || 'Design File'}</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                          </div>
+                          <span className="font-mono font-semibold tabular-nums text-[#29232A] shrink-0">
+                            {formatPhp(item.lineTotal)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#FCE4EC]">
+                    <div>
+                      <label className="block text-xs font-medium text-[#29232A] mb-1">
+                        Order Status
+                      </label>
+                      <select
+                        value={editOrderStatus}
+                        onChange={(e) => setEditOrderStatus(e.target.value as OrderStatus)}
+                        className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3 py-2 text-xs"
+                      >
+                        {ORDER_STATUSES.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#29232A] mb-1">
+                        Payment Status
+                      </label>
+                      <select
+                        value={editPaymentStatus}
+                        onChange={(e) => setEditPaymentStatus(e.target.value as PaymentStatus)}
+                        className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3 py-2 text-xs"
+                      >
+                        {PAYMENT_STATUSES.map((pst) => (
+                          <option key={pst} value={pst}>
+                            {pst}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#29232A] mb-1">
+                        Delivery Fee (PHP)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={editDeliveryFee}
+                        onChange={(e) => setEditDeliveryFee(Number(e.target.value))}
+                        className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3 py-2 text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#29232A] mb-1">
+                      Customer Status / Shipping Confirmation Note
+                    </label>
+                    <input
+                      type="text"
+                      value={editNotificationNote}
+                      onChange={(e) => setEditNotificationNote(e.target.value)}
+                      placeholder="e.g., J&T Express shipping fee confirmed at ₱95.00"
+                      className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-xs"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap justify-between gap-3 pt-2">
+                    <button
+                      type="button"
+                      disabled={savingOrder}
+                      onClick={async () => {
+                        setEditOrderStatus('CANCELLED');
+                        await updateOrderStatusAdmin({
+                          orderId: selectedOrder.id,
+                          orderCode: selectedOrder.orderCode,
+                          orderStatus: 'CANCELLED',
+                          paymentStatus: editPaymentStatus,
+                        });
+                        await loadAdminData();
+                        setSelectedOrder(null);
+                      }}
+                      className="px-4 py-2 rounded-full border border-red-200 text-red-700 hover:bg-red-50 text-xs font-medium"
+                    >
+                      Cancel Order
+                    </button>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrder(null)}
+                        className="px-4 py-2 rounded-full border border-[#FCE4EC] text-xs font-medium text-[#29232A]"
+                      >
+                        Close
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingOrder}
+                        onClick={handleSaveOrderStatus}
+                        className="pink-btn-primary px-5 py-2 rounded-full text-xs font-medium"
+                      >
+                        {savingOrder
+                          ? 'Saving...'
+                          : `Save Changes · Total ${formatPhp(
+                              Math.max(
+                                0,
+                                Number(selectedOrder.subtotal || 0) -
+                                  Number(selectedOrder.discountAmount || 0),
+                              ) + Number(editDeliveryFee || 0),
+                            )}`}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 3. PRODUCTS & CATEGORIES MANAGEMENT TAB */}
+        {activeTab === 'products' && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <h2 className="text-lg font-semibold text-[#29232A]">
+                Printing Services &amp; Products ({products.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() =>
+                  setEditingProduct({
+                    name: '',
+                    categoryId: categories[0]?.id || '',
+                    description: '',
+                    basePrice: 0,
+                    unitLabel: 'per piece',
+                    turnaround: '1–2 Days',
+                    popular: false,
+                    active: true,
+                  })
+                }
+                className="pink-btn-primary inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full text-xs font-medium"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add New Service</span>
+              </button>
+            </div>
+
+            <div className="pink-card rounded-[24px] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h3 className="text-sm font-semibold text-[#29232A]">Categories</h3>
+                <form onSubmit={handleAddCategory} className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newCatName}
+                    onChange={(e) => setNewCatName(e.target.value)}
+                    placeholder="New category name"
+                    className="rounded-full border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#F43F78]"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-1.5 rounded-full bg-[#29232A] text-white text-xs font-medium"
+                  >
+                    Add Category
+                  </button>
+                </form>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {categories.map((cat) => (
+                  <div
+                    key={cat.id}
+                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border border-[#FCE4EC] bg-[#FFF9FC] text-xs font-medium text-[#29232A]"
+                  >
+                    <span>{cat.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => deleteCategoryAdmin(cat.id).then(loadAdminData)}
+                      aria-label={`Delete ${cat.name}`}
+                      className="text-[#89818A] hover:text-[#F43F78]"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="pink-card rounded-[24px] overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#FFF9FC] border-b border-[#FCE4EC] text-[#89818A] uppercase">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Service / Product</th>
+                      <th className="px-4 py-3 font-semibold">Category</th>
+                      <th className="px-4 py-3 font-semibold text-right">Price</th>
+                      <th className="px-4 py-3 font-semibold">Status</th>
+                      <th className="px-4 py-3 font-semibold text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#FCE4EC]/70">
+                    {products.map((prod) => (
+                      <tr key={prod.id} className="hover:bg-[#FCE4EC]/20">
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-3">
+                            {prod.imageUrl && (
+                              <img
+                                src={prod.imageUrl}
+                                alt={prod.name}
+                                referrerPolicy="no-referrer"
+                                className="w-10 h-10 rounded-xl object-cover border border-[#FCE4EC] shrink-0"
+                              />
+                            )}
+                            <div>
+                              <p className="font-semibold text-[#29232A]">{prod.name}</p>
+                              <p className="text-[#89818A]">{prod.turnaround || 'Standard'}</p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-[#29232A]">{prod.categoryName}</td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold text-[#29232A]">
+                          {formatPhp(prod.basePrice)} {prod.unitLabel}
+                        </td>
+                        <td className="px-4 py-3 font-semibold">
+                          <span className={prod.active ? 'text-emerald-700' : 'text-[#89818A]'}>
+                            {prod.active ? 'Enabled' : 'Disabled'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setEditingProduct(prod)}
+                            className="px-3.5 py-1.5 rounded-full border border-[#FCE4EC] text-[#29232A] font-medium hover:bg-[#FCE4EC]/40"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteProduct(prod)}
+                            className="p-1.5 rounded-full text-[#89818A] hover:text-red-600"
+                            aria-label={`Delete ${prod.name}`}
+                          >
+                            <Trash2 className="w-4 h-4 inline" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 3B. OFFICIAL STUDIO RATES EDITOR TAB */}
+        {activeTab === 'studio-rates' && (
+          <div className="space-y-6">
+            <div className="pink-card rounded-[24px] p-5 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#F43F78]">
+                  Storefront Pricelist &amp; Studio Rates
+                </p>
+                <h2 className="text-lg font-semibold text-[#29232A] mt-0.5">
+                  Official Studio Rates Editor
+                </h2>
+                <p className="text-xs text-[#89818A] mt-0.5">
+                  Customize the Official Studio Rates section heading, studio notice, pricelist PDF, Photo Size Reference, and individual service rate tiers.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleSeedCatalog}
+                  className="px-4 py-2.5 rounded-full border border-[#FCE4EC] bg-white hover:border-[#F8A8C5] text-xs font-medium text-[#29232A]"
+                >
+                  Sync Default Rates to DB
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingProduct({
+                      name: '',
+                      categoryId: categories[0]?.id || '',
+                      description: '',
+                      basePrice: 0,
+                      unitLabel: 'per page',
+                      turnaround: 'Same Day',
+                      importantNote: '',
+                      priceOptions: [],
+                      popular: false,
+                      active: true,
+                    })
+                  }
+                  className="pink-btn-primary inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full text-xs font-medium"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Add Studio Rate Service</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Header, Notice, PDF & Photo Size Reference Editor */}
+            <form onSubmit={handleSaveSettings} className="pink-card rounded-[24px] p-6 space-y-5">
+              <div>
+                <h3 className="text-sm font-semibold text-[#29232A]">
+                  Section Header, Studio Notice &amp; Photo Size Reference
+                </h3>
+                <p className="text-xs text-[#89818A] mt-0.5">
+                  Edits here update the Official Studio Rates header and size chart on the customer homepage.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    Section Eyebrow Label
+                  </label>
+                  <input
+                    type="text"
+                    value={settingsForm.studioRatesEyebrow ?? 'Official Studio Rates'}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, studioRatesEyebrow: e.target.value }))
+                    }
+                    placeholder="Official Studio Rates"
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    Pricelist Heading Title
+                  </label>
+                  <input
+                    type="text"
+                    value={
+                      settingsForm.studioRatesTitle ??
+                      'Printing, Photocopy, Scan & Lamination Pricelist'
+                    }
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, studioRatesTitle: e.target.value }))
+                    }
+                    placeholder="Printing, Photocopy, Scan & Lamination Pricelist"
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    Subtitle / Ready-to-Print Notice
+                  </label>
+                  <input
+                    type="text"
+                    value={
+                      settingsForm.studioRatesSubtitle ??
+                      'Files must be ready to print. Additional charges apply for file editing and formatting.'
+                    }
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, studioRatesSubtitle: e.target.value }))
+                    }
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    Pricelist PDF URL (leave blank to hide the Open Original PDF button)
+                  </label>
+                  <input
+                    type="text"
+                    value={settingsForm.studioRatesPdfUrl ?? ''}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, studioRatesPdfUrl: e.target.value }))
+                    }
+                    placeholder="/assets/aistudio/687834875-Pricelist-printing__1__8b7c9feb.pdf"
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              {/* Photo & Lamination Size Reference List */}
+              <div className="space-y-2.5 pt-2 border-t border-[#FCE4EC]">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[#29232A]">
+                      Photo &amp; Lamination Size Reference
+                    </p>
+                    <p className="text-[11px] text-[#89818A]">
+                      Format each entry as <code>Size: Dimensions</code> (e.g.{' '}
+                      <code>4R: 4&quot; × 6&quot; (10.2cm × 15.2cm)</code>).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const current =
+                        settingsForm.photoSizeGuide && settingsForm.photoSizeGuide.length > 0
+                          ? settingsForm.photoSizeGuide
+                          : [...PHOTO_SIZE_GUIDE];
+                      setSettingsForm((s) => ({
+                        ...s,
+                        photoSizeGuide: [...current, 'New Size: Dimensions'],
+                      }));
+                    }}
+                    className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full border border-[#F8A8C5] bg-white text-xs font-semibold text-[#F43F78] hover:bg-[#FCE4EC]/40"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Size Entry</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {(settingsForm.photoSizeGuide && settingsForm.photoSizeGuide.length > 0
+                    ? settingsForm.photoSizeGuide
+                    : PHOTO_SIZE_GUIDE
+                  ).map((entry, idx) => (
+                    <div key={idx} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={entry}
+                        onChange={(e) => {
+                          const base =
+                            settingsForm.photoSizeGuide && settingsForm.photoSizeGuide.length > 0
+                              ? [...settingsForm.photoSizeGuide]
+                              : [...PHOTO_SIZE_GUIDE];
+                          base[idx] = e.target.value;
+                          setSettingsForm((s) => ({ ...s, photoSizeGuide: base }));
+                        }}
+                        className="flex-1 rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-xs font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const base =
+                            settingsForm.photoSizeGuide && settingsForm.photoSizeGuide.length > 0
+                              ? [...settingsForm.photoSizeGuide]
+                              : [...PHOTO_SIZE_GUIDE];
+                          base.splice(idx, 1);
+                          setSettingsForm((s) => ({ ...s, photoSizeGuide: base }));
+                        }}
+                        aria-label="Remove size guide entry"
+                        className="p-2 rounded-full text-[#89818A] hover:text-red-600"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="pink-btn-primary px-6 py-2.5 rounded-full text-xs font-medium"
+              >
+                {savingSettings
+                  ? 'Saving Studio Rates Header...'
+                  : 'Save Studio Rates Header & Size Guide'}
+              </button>
+            </form>
+
+            {/* Editable Pricelist Service Cards */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-[#29232A]">
+                  Editable Service Rate Cards ({products.length})
+                </h3>
+                <span className="text-xs text-[#89818A]">
+                  Click &quot;Edit Rates &amp; Details&quot; on any card to update prices, size tiers, or notes.
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {products.map((svc) => (
+                  <div
+                    key={svc.id}
+                    className={`pink-card rounded-[24px] p-5 flex flex-col justify-between gap-3 ${
+                      !svc.active ? 'opacity-70' : ''
+                    }`}
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-2 pb-2 border-b border-[#FCE4EC]">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-semibold text-[#F43F78] uppercase tracking-wider">
+                              {svc.categoryName}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                svc.active
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {svc.active ? 'VISIBLE' : 'HIDDEN'}
+                            </span>
+                          </div>
+                          <h4 className="text-base font-semibold text-[#29232A] mt-0.5">
+                            {svc.name}
+                          </h4>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-xs font-mono font-bold text-[#F43F78]">
+                            From {formatPhp(svc.basePrice)}
+                          </p>
+                          <p className="text-[10px] text-[#89818A]">{svc.unitLabel}</p>
+                        </div>
+                      </div>
+
+                      {svc.priceOptions && svc.priceOptions.length > 0 ? (
+                        <div className="space-y-1 max-h-40 overflow-y-auto pr-1">
+                          {svc.priceOptions.map((opt) => (
+                            <div
+                              key={opt.id}
+                              className="flex items-center justify-between gap-2 text-xs text-[#29232A]"
+                            >
+                              <span className="truncate">
+                                {opt.group ? `${opt.group} · ` : ''}
+                                {opt.label}
+                              </span>
+                              <span className="font-mono font-semibold text-[#F43F78] shrink-0">
+                                {formatPhp(opt.price)}
+                                {opt.unitLabel
+                                  ? `/${opt.unitLabel.replace(/^per\s+/i, '')}`
+                                  : ''}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-[#89818A] line-clamp-2">{svc.description}</p>
+                      )}
+
+                      {svc.importantNote && (
+                        <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-1.5">
+                          Note: {svc.importantNote}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#FCE4EC]">
+                      <span className="text-[11px] text-[#89818A]">
+                        {svc.priceOptions?.length
+                          ? `${svc.priceOptions.length} rate tier(s)`
+                          : 'Single flat rate'}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteProduct(svc)}
+                          className="p-1.5 rounded-full text-[#89818A] hover:text-red-600"
+                          aria-label={`Delete ${svc.name}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingProduct({
+                              ...svc,
+                              priceOptions: svc.priceOptions
+                                ? svc.priceOptions.map((o) => ({ ...o }))
+                                : [],
+                            })
+                          }
+                          className="pink-btn-primary px-4 py-1.5 rounded-full text-xs font-medium"
+                        >
+                          Edit Rates &amp; Details
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 4. PAYMENT AND DELIVERY MANAGEMENT TAB */}
+        {activeTab === 'payments' && (
+          <div className="space-y-6">
+            <div className="pink-card rounded-[24px] p-5 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#F43F78]">
+                  Manual Verification &amp; Fulfillment
+                </p>
+                <h2 className="text-lg font-semibold text-[#29232A] mt-0.5">
+                  Payment &amp; Delivery Management
+                </h2>
+                <p className="text-xs text-[#89818A] mt-0.5">
+                  Verify GCash &amp; MariBank receipts, confirm COD collections, and configure delivery fees, store pickup location, and payment accounts.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs">
+                <span className="px-3.5 py-1.5 rounded-full bg-amber-100 text-amber-900 font-semibold">
+                  {orders.filter((o) => o.paymentStatus === 'PENDING VERIFICATION').length} Pending Verifications
+                </span>
+                <span className="px-3.5 py-1.5 rounded-full bg-[#FCE4EC] text-[#F43F78] font-semibold">
+                  {orders.filter((o) => (o.paymentMethod === 'COD' || o.paymentMethod === 'STORE_PICKUP') && o.paymentStatus === 'UNPAID' && o.orderStatus !== 'CANCELLED').length} Pending COD / Pickup
+                </span>
+              </div>
+            </div>
+
+            {/* A. Uploaded Receipt Verifications Queue */}
+            <div className="pink-card rounded-[24px] p-5 space-y-4">
+              <h3 className="text-sm font-semibold text-[#29232A]">
+                Online Payment Receipt Verification Queue (GCash / MariBank)
+              </h3>
+              {orders.filter(
+                (o) =>
+                  o.paymentMethod === 'ONLINE_GCASH' ||
+                  o.paymentMethod === 'ONLINE_MARIBANK' ||
+                  Boolean(o.receiptUrl),
+              ).length === 0 ? (
+                <p className="text-xs text-[#89818A] py-4">
+                  No GCash or MariBank receipt uploads yet.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {orders
+                    .filter(
+                      (o) =>
+                        o.paymentMethod === 'ONLINE_GCASH' ||
+                        o.paymentMethod === 'ONLINE_MARIBANK' ||
+                        Boolean(o.receiptUrl),
+                    )
+                    .map((order) => {
+                      const isPending = order.paymentStatus === 'PENDING VERIFICATION';
+                      const isPaid = order.paymentStatus === 'PAID';
+                      return (
+                        <div
+                          key={order.id}
+                          className={`rounded-2xl border p-4 space-y-3 ${
+                            isPending
+                              ? 'border-amber-300 bg-amber-50/40'
+                              : isPaid
+                                ? 'border-emerald-200 bg-emerald-50/30'
+                                : 'border-[#FCE4EC] bg-[#FFF9FC]'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <p className="font-mono text-sm font-bold text-[#F43F78]">
+                                {order.orderCode}
+                              </p>
+                              <p className="text-xs font-semibold text-[#29232A]">
+                                {order.customerName} · {order.customerPhone}
+                              </p>
+                              <p className="text-[11px] text-[#89818A]">
+                                {PAYMENT_METHOD_LABELS[order.paymentMethod] || order.paymentMethod} ·{' '}
+                                {order.deliveryOption
+                                  ? DELIVERY_OPTION_LABELS[order.deliveryOption]
+                                  : order.fulfillmentType}
+                              </p>
+                            </div>
+                            <div className="text-right">
+                              <p className="font-mono font-bold text-sm text-[#29232A]">
+                                {formatPhp(order.totalAmount)}
+                              </p>
+                              <span
+                                className={`inline-block mt-1 px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                                  isPaid
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : isPending
+                                      ? 'bg-amber-100 text-amber-900'
+                                      : 'bg-red-100 text-red-700'
+                                }`}
+                              >
+                                {order.paymentStatus}
+                              </span>
+                            </div>
+                          </div>
+
+                          {order.receiptUrl && (
+                            <div className="rounded-xl border border-[#FCE4EC] bg-white p-2.5 space-y-2">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="font-medium text-[#29232A] truncate">
+                                  Receipt: {order.receiptFileName || 'Uploaded file'}
+                                </span>
+                                <a
+                                  href={order.receiptUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[#F43F78] font-semibold hover:underline shrink-0"
+                                >
+                                  <span>View Full Receipt</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </div>
+                              {order.receiptMimeType?.startsWith('image/') && (
+                                <img
+                                  src={order.receiptUrl}
+                                  alt={`Receipt for ${order.orderCode}`}
+                                  className="max-h-48 w-full object-contain rounded-lg bg-[#FFF9FC]"
+                                />
+                              )}
+                            </div>
+                          )}
+
+                          {!isPaid && order.orderStatus !== 'CANCELLED' && (
+                            <div className="space-y-2 pt-1">
+                              <input
+                                type="text"
+                                value={rejectReasonMap[order.id] || ''}
+                                onChange={(e) =>
+                                  setRejectReasonMap((prev) => ({
+                                    ...prev,
+                                    [order.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Optional rejection reason / verification note..."
+                                className="w-full rounded-xl border border-[#FCE4EC] bg-white px-3 py-2 text-xs"
+                              />
+                              <div className="flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  disabled={processingPaymentId === order.id}
+                                  onClick={() => handleApprovePayment(order)}
+                                  className="flex-1 py-2 px-4 rounded-full bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50"
+                                >
+                                  Approve Payment (Mark PAID)
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={processingPaymentId === order.id}
+                                  onClick={() => handleRejectPayment(order)}
+                                  className="py-2 px-4 rounded-full border border-red-200 bg-white text-red-700 text-xs font-semibold hover:bg-red-50 disabled:opacity-50"
+                                >
+                                  Reject Payment
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+
+            {/* B. Cash on Delivery & Store Pickup Collection Queue */}
+            <div className="pink-card rounded-[24px] overflow-hidden">
+              <div className="px-6 py-4 border-b border-[#FCE4EC]">
+                <h3 className="text-sm font-semibold text-[#29232A]">
+                  COD &amp; Store Pickup Orders (Pending Cash Collection)
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#FFF9FC] border-b border-[#FCE4EC] text-[#89818A] uppercase">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Order ID</th>
+                      <th className="px-4 py-3 font-semibold">Customer &amp; Address</th>
+                      <th className="px-4 py-3 font-semibold">Delivery Option</th>
+                      <th className="px-4 py-3 font-semibold">Status</th>
+                      <th className="px-4 py-3 font-semibold text-right">Amount</th>
+                      <th className="px-4 py-3 font-semibold text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#FCE4EC]/70">
+                    {orders
+                      .filter(
+                        (o) =>
+                          (o.paymentMethod === 'COD' ||
+                            o.paymentMethod === 'STORE_PICKUP' ||
+                            o.paymentMethod === 'CASH_ON_PICKUP') &&
+                          o.orderStatus !== 'CANCELLED',
+                      )
+                      .map((order) => (
+                        <tr key={order.id}>
+                          <td className="px-4 py-3 font-mono font-semibold text-[#F43F78]">
+                            {order.orderCode}
+                          </td>
+                          <td className="px-4 py-3">
+                            <p className="font-semibold text-[#29232A]">
+                              {order.customerName} ({order.customerPhone})
+                            </p>
+                            <p className="text-[#89818A]">{order.deliveryAddress}</p>
+                          </td>
+                          <td className="px-4 py-3 text-[#29232A]">
+                            {order.deliveryOption
+                              ? DELIVERY_OPTION_LABELS[order.deliveryOption]
+                              : order.fulfillmentType}
+                          </td>
+                          <td className="px-4 py-3 font-semibold">
+                            <span
+                              className={
+                                order.paymentStatus === 'PAID'
+                                  ? 'text-emerald-700'
+                                  : 'text-amber-700'
+                              }
+                            >
+                              {order.paymentStatus}
+                            </span>
+                            <span className="text-[#89818A]"> · {order.orderStatus}</span>
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold">
+                            {formatPhp(order.totalAmount)}
+                          </td>
+                          <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
+                            {order.paymentStatus !== 'PAID' && (
+                              <button
+                                type="button"
+                                disabled={processingPaymentId === order.id}
+                                onClick={() => handleConfirmCodPayment(order)}
+                                className="px-3.5 py-1.5 rounded-full bg-emerald-600 text-white font-medium hover:bg-emerald-700"
+                              >
+                                Confirm COD Paid
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleOpenOrder(order)}
+                              className="px-3.5 py-1.5 rounded-full border border-[#FCE4EC] text-[#29232A] font-medium hover:bg-[#FCE4EC]/40"
+                            >
+                              Delivery / Fee
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* C. Quick Editor: Delivery Fees, Store Pickup Location, GCash, MariBank & Messenger */}
+            <form onSubmit={handleSaveSettings} className="pink-card rounded-[24px] p-6 space-y-5">
+              <div>
+                <h3 className="text-sm font-semibold text-[#29232A]">
+                  Edit Store Pickup, Delivery Fees, GCash, MariBank &amp; Messenger Contact
+                </h3>
+                <p className="text-xs text-[#89818A] mt-0.5">
+                  Changes apply immediately to customer checkout and payment instructions.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    Store Pickup Location
+                  </label>
+                  <input
+                    type="text"
+                    value={settingsForm.pickupLocation || ''}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, pickupLocation: e.target.value }))
+                    }
+                    placeholder="SITIO DALONGDONG"
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    A. Around Dominorog Fee (PHP)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={settingsForm.dominorogFee ?? 10}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, dominorogFee: Number(e.target.value) }))
+                    }
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    B. Around Bacusanon Fee (PHP)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={settingsForm.bacusanonFee ?? 20}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, bacusanonFee: Number(e.target.value) }))
+                    }
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    C. Local Delivery Fee (PHP)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={settingsForm.localDeliveryFee ?? 100}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({
+                        ...s,
+                        localDeliveryFee: Number(e.target.value),
+                        deliveryFee: Number(e.target.value),
+                      }))
+                    }
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    GCash Number
+                  </label>
+                  <input
+                    type="text"
+                    value={settingsForm.gcashNumber || ''}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, gcashNumber: e.target.value }))
+                    }
+                    placeholder="09554251199"
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    GCash Account Name
+                  </label>
+                  <input
+                    type="text"
+                    value={settingsForm.gcashAccountName || ''}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, gcashAccountName: e.target.value }))
+                    }
+                    placeholder="E*****E C."
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    MariBank Account Number
+                  </label>
+                  <input
+                    type="text"
+                    value={settingsForm.maribankNumber || ''}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, maribankNumber: e.target.value }))
+                    }
+                    placeholder="TO BE ADDED"
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    MariBank Account Name
+                  </label>
+                  <input
+                    type="text"
+                    value={settingsForm.maribankAccountName || ''}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, maribankAccountName: e.target.value }))
+                    }
+                    placeholder="TO BE ADDED"
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    Messenger Contact Name
+                  </label>
+                  <input
+                    type="text"
+                    value={settingsForm.messengerName || ''}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, messengerName: e.target.value }))
+                    }
+                    placeholder="MATT CATALAN"
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    Messenger Link (URL)
+                  </label>
+                  <input
+                    type="text"
+                    value={settingsForm.messengerUrl || ''}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, messengerUrl: e.target.value }))
+                    }
+                    placeholder="https://m.me/..."
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    Pickup Map Link (URL)
+                  </label>
+                  <input
+                    type="text"
+                    value={settingsForm.pickupMapUrl || ''}
+                    onChange={(e) =>
+                      setSettingsForm((s) => ({ ...s, pickupMapUrl: e.target.value }))
+                    }
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="pink-btn-primary px-6 py-2.5 rounded-full text-xs font-medium"
+              >
+                {savingSettings ? 'Saving Payment & Delivery Settings...' : 'Save Payment & Delivery Settings'}
+              </button>
+            </form>
+
+            {/* D. All Payment Ledger Records */}
+            <div className="pink-card rounded-[24px] overflow-hidden">
+              <div className="px-6 py-4 border-b border-[#FCE4EC]">
+                <h3 className="text-sm font-semibold text-[#29232A]">
+                  All Payment Records ({payments.length})
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#FFF9FC] border-b border-[#FCE4EC] text-[#89818A] uppercase">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Ref</th>
+                      <th className="px-4 py-3 font-semibold">Order ID</th>
+                      <th className="px-4 py-3 font-semibold">Provider</th>
+                      <th className="px-4 py-3 font-semibold">Receipt</th>
+                      <th className="px-4 py-3 font-semibold">Status</th>
+                      <th className="px-4 py-3 font-semibold text-right">Amount</th>
+                      <th className="px-4 py-3 font-semibold">Timestamp</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#FCE4EC]/70">
+                    {payments.map((pay) => (
+                      <tr key={pay.id}>
+                        <td className="px-4 py-3 font-mono">{pay.txnRef}</td>
+                        <td className="px-4 py-3 font-mono font-semibold text-[#F43F78]">
+                          {pay.orderCode}
+                        </td>
+                        <td className="px-4 py-3">{pay.provider}</td>
+                        <td className="px-4 py-3">
+                          {pay.receiptUrl ? (
+                            <a
+                              href={pay.receiptUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[#F43F78] hover:underline font-medium"
+                            >
+                              <span>View Receipt</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          ) : (
+                            <span className="text-[#89818A]">—</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-semibold">{pay.status}</td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold">
+                          {formatPhp(pay.amount)}
+                        </td>
+                        <td className="px-4 py-3 text-[#89818A]">
+                          {formatFirestoreDate(pay.paidAt || pay.createdAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 4B. PROMOTIONS MANAGEMENT TAB */}
+        {activeTab === 'promotions' && (
+          <div className="space-y-6">
+            <div className="pink-card rounded-[24px] p-5 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#F43F78]">
+                  Christmas &amp; Seasonal Offers
+                </p>
+                <h2 className="text-lg font-semibold text-[#29232A] mt-0.5">
+                  Promotions &amp; Discount Code Management
+                </h2>
+                <p className="text-xs text-[#89818A] mt-0.5">
+                  Manage Christmas promo codes, discount amounts, expiration dates, usage limits, and Facebook follow verification.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPromoModalError('');
+                  setEditingPromo({
+                    name: "🎄 JM'S CHRISTMAS SPECIAL PROMO 🎁",
+                    code: '',
+                    description: 'Follow our Facebook Page and get ₱20 OFF your print order.',
+                    discountAmount: 20,
+                    minOrderAmount: 1,
+                    maxDiscountAmount: 20,
+                    freeOrderUnder20: true,
+                    oneTimePerCustomer: true,
+                    requiresFbFollow: true,
+                    active: true,
+                    expiresAt: '2026-12-30T23:59',
+                  });
+                }}
+                className="pink-btn-primary inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full text-xs font-medium"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Create Promo Code</span>
+              </button>
+            </div>
+
+            {/* Promo Usage Stats */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              {[
+                { label: 'Active Promos', value: String(promoStats.activePromosCount) },
+                { label: 'Total Redemptions', value: String(promoStats.totalRedemptions) },
+                {
+                  label: 'Total Discounts Given',
+                  value: formatPhp(promoStats.totalDiscountsGiven),
+                },
+                {
+                  label: 'Pending FB Follow Verifications',
+                  value: String(promoStats.pendingFbVerificationCount),
+                },
+              ].map((stat) => (
+                <div key={stat.label} className="pink-card rounded-2xl p-4">
+                  <p className="text-[11px] font-medium text-[#89818A]">{stat.label}</p>
+                  <p className="text-xl font-semibold font-mono tabular-nums text-[#29232A] mt-1.5">
+                    {stat.value}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            {/* Promo Codes List */}
+            <div className="pink-card rounded-[24px] p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-[#29232A]">
+                  Configured Promo Codes ({promotions.length})
+                </h3>
+                <span className="text-[11px] text-[#89818A]">
+                  Customers obtain the secret code from your Facebook Page BIO.
+                </span>
+              </div>
+
+              {promotions.length === 0 ? (
+                <p className="text-xs text-[#89818A] py-4">No promotions configured yet.</p>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {promotions.map((promo) => {
+                    const isExpired = Boolean(promo.expired);
+                    return (
+                      <div
+                        key={promo.id}
+                        className={`rounded-2xl border p-4 space-y-3 ${
+                          isExpired
+                            ? 'border-red-200 bg-red-50/30'
+                            : promo.active
+                              ? 'border-[#F8A8C5] bg-[#FFF9FC]'
+                              : 'border-[#FCE4EC] bg-white opacity-80'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="px-3 py-1 rounded-full bg-[#FCE4EC] text-[#F43F78] font-mono text-xs font-bold">
+                                {promo.code}
+                              </span>
+                              <span
+                                className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                                  isExpired
+                                    ? 'bg-red-100 text-red-700'
+                                    : promo.active
+                                      ? 'bg-emerald-100 text-emerald-700'
+                                      : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {isExpired ? 'EXPIRED' : promo.active ? 'ACTIVE' : 'DISABLED'}
+                              </span>
+                            </div>
+                            <h4 className="text-sm font-semibold text-[#29232A] mt-2">
+                              {promo.name}
+                            </h4>
+                            {promo.description && (
+                              <p className="text-xs text-[#89818A] mt-0.5">{promo.description}</p>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p className="text-base font-mono font-bold text-[#F43F78]">
+                              -{formatPhp(promo.discountAmount)}
+                            </p>
+                            <p className="text-[11px] text-[#89818A]">
+                              Used {promo.usageCount || 0}× · Saved{' '}
+                              {formatPhp(promo.totalDiscountGiven || 0)}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] bg-white p-3 rounded-xl border border-[#FCE4EC]">
+                          <div>
+                            <span className="text-[#89818A] block">Min Order</span>
+                            <span className="font-mono font-semibold text-[#29232A]">
+                              {formatPhp(promo.minOrderAmount)}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[#89818A] block">Max Discount</span>
+                            <span className="font-mono font-semibold text-[#29232A]">
+                              {formatPhp(promo.maxDiscountAmount)}
+                            </span>
+                          </div>
+                          <div className="col-span-2 sm:col-span-1">
+                            <span className="text-[#89818A] block">Expires</span>
+                            <span className="font-medium text-[#29232A]">
+                              {formatFirestoreDate(promo.expiresAt)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <div className="flex flex-wrap gap-1.5 text-[10px] text-[#89818A]">
+                            {promo.freeOrderUnder20 && (
+                              <span className="px-2 py-0.5 rounded-full bg-white border border-[#FCE4EC]">
+                                Free ₱1–₱19 Rule
+                              </span>
+                            )}
+                            {promo.oneTimePerCustomer && (
+                              <span className="px-2 py-0.5 rounded-full bg-white border border-[#FCE4EC]">
+                                1× Per Customer
+                              </span>
+                            )}
+                            {promo.requiresFbFollow && (
+                              <span className="px-2 py-0.5 rounded-full bg-white border border-[#FCE4EC]">
+                                FB Follow Required
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleTogglePromoActive(promo)}
+                              className="px-3 py-1.5 rounded-full border border-[#FCE4EC] bg-white hover:border-[#F43F78] text-xs font-medium text-[#29232A]"
+                            >
+                              {promo.active ? 'Disable' : 'Enable'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPromoModalError('');
+                                const expDate = new Date(promo.expiresAt);
+                                const localIso = Number.isNaN(expDate.getTime())
+                                  ? '2026-12-30T23:59'
+                                  : new Date(
+                                      expDate.getTime() - expDate.getTimezoneOffset() * 60000,
+                                    )
+                                      .toISOString()
+                                      .slice(0, 16);
+                                setEditingPromo({ ...promo, expiresAt: localIso });
+                              }}
+                              className="pink-btn-primary px-3.5 py-1.5 rounded-full text-xs font-medium"
+                            >
+                              Edit
+                            </button>
+                            {promo.id !== 'promo-christmas-2026' && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePromo(promo)}
+                                className="p-1.5 rounded-full text-[#89818A] hover:text-red-600"
+                                aria-label={`Delete ${promo.code}`}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Customers Using Promo Codes & Manual Facebook Follow Verification */}
+            <div className="pink-card rounded-[24px] overflow-hidden">
+              <div className="px-6 py-4 border-b border-[#FCE4EC] flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#29232A]">
+                    Customers Using Promo Codes ({promoRedemptions.length})
+                  </h3>
+                  <p className="text-xs text-[#89818A]">
+                    Verify customers&apos; Facebook Page follow status manually after checking your Facebook followers list.
+                  </p>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#FFF9FC] border-b border-[#FCE4EC] text-[#89818A] uppercase">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Order</th>
+                      <th className="px-4 py-3 font-semibold">Customer</th>
+                      <th className="px-4 py-3 font-semibold">Promo Code</th>
+                      <th className="px-4 py-3 font-semibold text-right">Discount</th>
+                      <th className="px-4 py-3 font-semibold text-right">Final Total</th>
+                      <th className="px-4 py-3 font-semibold">FB Follow Status</th>
+                      <th className="px-4 py-3 font-semibold text-right">Manual Verification</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#FCE4EC]/70">
+                    {promoRedemptions.map((red) => (
+                      <tr key={red.id} className="hover:bg-[#FCE4EC]/20">
+                        <td className="px-4 py-3">
+                          <p className="font-mono font-semibold text-[#F43F78]">{red.orderCode}</p>
+                          <p className="text-[11px] text-[#89818A]">
+                            {formatFirestoreDate(red.redeemedAt)}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-[#29232A]">{red.customerName}</p>
+                          <p className="text-[#89818A]">{red.customerEmail}</p>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="px-2.5 py-0.5 rounded-full bg-[#FCE4EC] text-[#F43F78] font-mono font-semibold">
+                            {red.promoCode}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-semibold text-emerald-700">
+                          -{formatPhp(red.discountAmount)}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-semibold text-[#29232A]">
+                          {formatPhp(red.finalTotal)}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                              red.fbVerificationStatus === 'VERIFIED'
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : red.fbVerificationStatus === 'REJECTED'
+                                  ? 'bg-red-100 text-red-700'
+                                  : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {red.fbVerificationStatus}
+                          </span>
+                          <p className="text-[10px] text-[#89818A] mt-0.5">
+                            Self-confirmed: {red.fbFollowConfirmed ? 'Yes' : 'No'}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={verifyingRedemptionId === red.id}
+                            onClick={() => handleVerifyFbFollow(red, 'VERIFIED')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>Verify Follow</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={verifyingRedemptionId === red.id}
+                            onClick={() => handleVerifyFbFollow(red, 'REJECTED')}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-red-200 bg-white text-red-700 text-[11px] font-semibold hover:bg-red-50 disabled:opacity-50"
+                          >
+                            <XCircle className="w-3 h-3" />
+                            <span>Reject</span>
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                    {promoRedemptions.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-10 text-center text-[#89818A]">
+                          No promo code redemptions recorded yet.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {editingPromo && (
+              <div className="fixed inset-0 z-50 bg-[#29232A]/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+                <form
+                  onSubmit={handleSavePromo}
+                  className="bg-white border border-[#FCE4EC] rounded-[28px] max-w-lg w-full p-6 space-y-4 shadow-2xl my-auto"
+                >
+                  <div className="flex items-center justify-between border-b border-[#FCE4EC] pb-3">
+                    <h3 className="text-lg font-semibold text-[#29232A]">
+                      {editingPromo.id ? 'Edit Promotion' : 'Create Promo Code'}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setEditingPromo(null)}
+                      className="p-1.5 rounded-full hover:bg-[#FCE4EC]/40"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-medium text-[#29232A] mb-1">
+                        Promo Name *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={editingPromo.name || ''}
+                        onChange={(e) =>
+                          setEditingPromo((p) => (p ? { ...p, name: e.target.value } : null))
+                        }
+                        className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-[#29232A] mb-1">
+                          Promo Code (Shared in FB BIO) *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={editingPromo.code || ''}
+                          onChange={(e) =>
+                            setEditingPromo((p) =>
+                              p ? { ...p, code: e.target.value.toUpperCase() } : null,
+                            )
+                          }
+                          placeholder="JMCHRISTMAS20"
+                          className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm font-mono uppercase"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[#29232A] mb-1">
+                          Expiration Date &amp; Time *
+                        </label>
+                        <input
+                          type="datetime-local"
+                          required
+                          value={editingPromo.expiresAt || ''}
+                          onChange={(e) =>
+                            setEditingPromo((p) =>
+                              p ? { ...p, expiresAt: e.target.value } : null,
+                            )
+                          }
+                          className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2.5 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-[#29232A] mb-1">
+                          Discount (₱) *
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          required
+                          value={editingPromo.discountAmount ?? 20}
+                          onChange={(e) =>
+                            setEditingPromo((p) =>
+                              p ? { ...p, discountAmount: Number(e.target.value) } : null,
+                            )
+                          }
+                          className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3 py-2.5 text-sm font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[#29232A] mb-1">
+                          Min Order (₱)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={editingPromo.minOrderAmount ?? 1}
+                          onChange={(e) =>
+                            setEditingPromo((p) =>
+                              p ? { ...p, minOrderAmount: Number(e.target.value) } : null,
+                            )
+                          }
+                          className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3 py-2.5 text-sm font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[#29232A] mb-1">
+                          Max Discount (₱)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={editingPromo.maxDiscountAmount ?? 20}
+                          onChange={(e) =>
+                            setEditingPromo((p) =>
+                              p ? { ...p, maxDiscountAmount: Number(e.target.value) } : null,
+                            )
+                          }
+                          className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3 py-2.5 text-sm font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-[#29232A] mb-1">
+                        Promo Description
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={editingPromo.description || ''}
+                        onChange={(e) =>
+                          setEditingPromo((p) =>
+                            p ? { ...p, description: e.target.value } : null,
+                          )
+                        }
+                        className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-sm"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 text-xs font-medium text-[#29232A]">
+                      <label className="inline-flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="accent-[#F43F78]"
+                          checked={editingPromo.active !== false}
+                          onChange={(e) =>
+                            setEditingPromo((p) =>
+                              p ? { ...p, active: e.target.checked } : null,
+                            )
+                          }
+                        />
+                        <span>Promo Enabled</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="accent-[#F43F78]"
+                          checked={editingPromo.oneTimePerCustomer !== false}
+                          onChange={(e) =>
+                            setEditingPromo((p) =>
+                              p ? { ...p, oneTimePerCustomer: e.target.checked } : null,
+                            )
+                          }
+                        />
+                        <span>One-Time Per Customer</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="accent-[#F43F78]"
+                          checked={editingPromo.freeOrderUnder20 !== false}
+                          onChange={(e) =>
+                            setEditingPromo((p) =>
+                              p ? { ...p, freeOrderUnder20: e.target.checked } : null,
+                            )
+                          }
+                        />
+                        <span>Free Product Rule (₱1–₱19)</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          className="accent-[#F43F78]"
+                          checked={editingPromo.requiresFbFollow !== false}
+                          onChange={(e) =>
+                            setEditingPromo((p) =>
+                              p ? { ...p, requiresFbFollow: e.target.checked } : null,
+                            )
+                          }
+                        />
+                        <span>Require Facebook Follow</span>
+                      </label>
+                    </div>
+
+                    {promoModalError && (
+                      <p className="text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
+                        {promoModalError}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-3 border-t border-[#FCE4EC]">
+                    <button
+                      type="button"
+                      onClick={() => setEditingPromo(null)}
+                      className="px-4 py-2 rounded-full border border-[#FCE4EC] text-xs font-medium text-[#29232A]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingPromo}
+                      className="pink-btn-primary px-5 py-2 rounded-full text-xs font-medium"
+                    >
+                      {savingPromo ? 'Saving...' : 'Save Promo Code'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 5. CUSTOMERS TAB */}
+        {activeTab === 'customers' && (
+          <div className="space-y-4">
+            <h2 className="text-lg font-semibold text-[#29232A]">
+              Registered Customers ({customers.length})
+            </h2>
+            <div className="pink-card rounded-[24px] overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#FFF9FC] border-b border-[#FCE4EC] text-[#89818A] uppercase">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Customer Name</th>
+                      <th className="px-4 py-3 font-semibold">Email</th>
+                      <th className="px-4 py-3 font-semibold">Phone</th>
+                      <th className="px-4 py-3 font-semibold text-right">Orders</th>
+                      <th className="px-4 py-3 font-semibold text-right">Lifetime Spend</th>
+                      <th className="px-4 py-3 font-semibold text-right">History</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#FCE4EC]/70">
+                    {customers.map((cust) => {
+                      const custOrders = orders.filter((o) => o.userId === cust.uid);
+                      const spend = custOrders
+                        .filter((o) => o.orderStatus !== 'CANCELLED')
+                        .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+                      return (
+                        <tr key={cust.id} className="hover:bg-[#FCE4EC]/20">
+                          <td className="px-4 py-3 font-semibold text-[#29232A]">
+                            {cust.fullName}
+                          </td>
+                          <td className="px-4 py-3 text-[#89818A]">{cust.email}</td>
+                          <td className="px-4 py-3 text-[#89818A]">{cust.phone || '—'}</td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">
+                            {custOrders.length}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold">
+                            {formatPhp(spend)}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedCustomer(cust)}
+                              className="text-[#F43F78] font-medium hover:underline"
+                            >
+                              View Orders
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {customers.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="px-4 py-10 text-center text-[#89818A]">
+                          No registered customers yet.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {selectedCustomer && (
+              <div className="pink-card rounded-[24px] p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#29232A]">
+                      Order History — {selectedCustomer.fullName}
+                    </h3>
+                    <p className="text-xs text-[#89818A]">
+                      {selectedCustomer.email} · {selectedCustomer.phone || 'No phone saved'} ·{' '}
+                      {selectedCustomer.address || 'No address saved'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCustomer(null)}
+                    className="text-xs font-medium text-[#F43F78]"
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="divide-y divide-[#FCE4EC] text-xs">
+                  {orders
+                    .filter((o) => o.userId === selectedCustomer.uid)
+                    .map((o) => (
+                      <div key={o.id} className="py-2.5 flex justify-between">
+                        <span className="font-mono font-semibold text-[#F43F78]">
+                          {o.orderCode} · {o.orderStatus}
+                        </span>
+                        <span className="font-mono tabular-nums font-semibold">
+                          {formatPhp(o.totalAmount)}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 6. SALES REPORTS TAB */}
+        {activeTab === 'reports' && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <h2 className="text-lg font-semibold text-[#29232A]">Sales &amp; Revenue Analytics</h2>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="pink-btn-primary inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-medium"
+              >
+                <Download className="w-4 h-4" />
+                <span>Export Reports to CSV</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {[
+                { label: 'Daily Sales (24h)', value: formatPhp(metrics.dailySales) },
+                { label: 'Weekly Sales (7d)', value: formatPhp(metrics.weeklySales) },
+                { label: 'Monthly Sales (30d)', value: formatPhp(metrics.monthlySales) },
+                { label: 'Total Verified Revenue', value: formatPhp(metrics.totalSales) },
+              ].map((card) => (
+                <div key={card.label} className="pink-card rounded-2xl p-5">
+                  <p className="text-xs font-medium text-[#89818A]">{card.label}</p>
+                  <p className="text-2xl font-semibold font-mono tabular-nums text-[#29232A] mt-1.5">
+                    {card.value}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            <div className="pink-card rounded-[24px] p-6 space-y-4">
+              <h3 className="text-sm font-semibold text-[#29232A]">Revenue Breakdown by Payment Channel</h3>
+              {bestSellers.length === 0 ? (
+                <p className="text-xs text-[#89818A]">No sales data recorded yet.</p>
+              ) : (
+                <div className="space-y-3.5">
+                  {bestSellers.map((row) => (
+                    <div key={row.name} className="space-y-1.5">
+                      <div className="flex justify-between text-xs font-medium">
+                        <span className="text-[#29232A]">
+                          {row.name} ({row.count} orders)
+                        </span>
+                        <span className="font-mono tabular-nums text-[#F43F78] font-semibold">
+                          {formatPhp(row.revenue)}
+                        </span>
+                      </div>
+                      <div className="h-2.5 rounded-full bg-[#FCE4EC] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-linear-to-r from-[#F43F78] to-[#F8A8C5]"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.round(
+                                (row.revenue /
+                                  Math.max(
+                                    1,
+                                    bestSellers.reduce((s, r) => s + r.revenue, 0),
+                                  )) *
+                                  100,
+                              ),
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 7. WEBSITE SETTINGS TAB */}
+        {activeTab === 'settings' && (
+          <form onSubmit={handleSaveSettings} className="pink-card rounded-[24px] p-6 space-y-6 max-w-3xl">
+            <h2 className="text-lg font-semibold text-[#29232A]">Website &amp; Store Settings</h2>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-[#29232A] mb-1">
+                  Business Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={settingsForm.businessName}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, businessName: e.target.value }))
+                  }
+                  className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#29232A] mb-1">
+                  Contact Number *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={settingsForm.contactNumber}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, contactNumber: e.target.value }))
+                  }
+                  className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#29232A] mb-1">
+                  Email Address
+                </label>
+                <input
+                  type="email"
+                  value={settingsForm.email || ''}
+                  onChange={(e) => setSettingsForm((s) => ({ ...s, email: e.target.value }))}
+                  className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#29232A] mb-1">
+                  Facebook Page URL
+                </label>
+                <input
+                  type="text"
+                  value={settingsForm.facebookPage || ''}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, facebookPage: e.target.value }))
+                  }
+                  className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#29232A] mb-1">
+                Business Address *
+              </label>
+              <input
+                type="text"
+                required
+                value={settingsForm.businessAddress}
+                onChange={(e) =>
+                  setSettingsForm((s) => ({ ...s, businessAddress: e.target.value }))
+                }
+                className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-[#29232A] mb-1">Tagline</label>
+                <input
+                  type="text"
+                  value={settingsForm.tagline || ''}
+                  onChange={(e) => setSettingsForm((s) => ({ ...s, tagline: e.target.value }))}
+                  className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#29232A] mb-1">
+                  Business Logo
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={settingsForm.logoUrl || ''}
+                    onChange={(e) => setSettingsForm((s) => ({ ...s, logoUrl: e.target.value }))}
+                    className="flex-1 rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-xs"
+                  />
+                  <label className="px-4 py-2 rounded-full border border-[#FCE4EC] text-xs font-medium cursor-pointer hover:bg-[#FCE4EC]/40">
+                    {uploadingLogo ? 'Uploading...' : 'Upload'}
+                    <input
+                      type="file"
+                      accept=".jpg,.jpeg,.png,.webp"
+                      onChange={handleLogoUpload}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-[#FCE4EC]">
+              <div>
+                <label className="block text-xs font-medium text-[#29232A] mb-1">
+                  Around Dominorog Fee (PHP)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={settingsForm.dominorogFee ?? 10}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, dominorogFee: Number(e.target.value) }))
+                  }
+                  className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#29232A] mb-1">
+                  Around Bacusanon Fee (PHP)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={settingsForm.bacusanonFee ?? 20}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, bacusanonFee: Number(e.target.value) }))
+                  }
+                  className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#29232A] mb-1">
+                  Local Delivery Fee (PHP)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={settingsForm.localDeliveryFee ?? settingsForm.deliveryFee}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({
+                      ...s,
+                      localDeliveryFee: Number(e.target.value),
+                      deliveryFee: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-[#FCE4EC]">
+              <div>
+                <label className="block text-xs font-medium text-[#29232A] mb-1">
+                  Store Pickup Location
+                </label>
+                <input
+                  type="text"
+                  value={settingsForm.pickupLocation || ''}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, pickupLocation: e.target.value }))
+                  }
+                  className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#29232A] mb-1">
+                  Messenger Contact Name
+                </label>
+                <input
+                  type="text"
+                  value={settingsForm.messengerName || ''}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, messengerName: e.target.value }))
+                  }
+                  className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#29232A] mb-1">
+                  GCash Number
+                </label>
+                <input
+                  type="text"
+                  value={settingsForm.gcashNumber || ''}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, gcashNumber: e.target.value }))
+                  }
+                  className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#29232A] mb-1">
+                  GCash Account Name
+                </label>
+                <input
+                  type="text"
+                  value={settingsForm.gcashAccountName || ''}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, gcashAccountName: e.target.value }))
+                  }
+                  className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#29232A] mb-1">
+                  MariBank Account Number
+                </label>
+                <input
+                  type="text"
+                  value={settingsForm.maribankNumber || ''}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, maribankNumber: e.target.value }))
+                  }
+                  className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2.5 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#29232A] mb-1">
+                  MariBank Account Name
+                </label>
+                <input
+                  type="text"
+                  value={settingsForm.maribankAccountName || ''}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, maribankAccountName: e.target.value }))
+                  }
+                  className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2">
+              <label className="flex items-center gap-2 text-xs font-medium text-[#29232A]">
+                <input
+                  type="checkbox"
+                  className="accent-[#F43F78]"
+                  checked={settingsForm.pickupEnabled}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, pickupEnabled: e.target.checked }))
+                  }
+                />
+                <span>Store Pickup</span>
+              </label>
+              <label className="flex items-center gap-2 text-xs font-medium text-[#29232A]">
+                <input
+                  type="checkbox"
+                  className="accent-[#F43F78]"
+                  checked={settingsForm.deliveryEnabled}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, deliveryEnabled: e.target.checked }))
+                  }
+                />
+                <span>Delivery Options</span>
+              </label>
+              <label className="flex items-center gap-2 text-xs font-medium text-[#29232A]">
+                <input
+                  type="checkbox"
+                  className="accent-[#F43F78]"
+                  checked={settingsForm.gcashEnabled}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, gcashEnabled: e.target.checked }))
+                  }
+                />
+                <span>GCash Online</span>
+              </label>
+              <label className="flex items-center gap-2 text-xs font-medium text-[#29232A]">
+                <input
+                  type="checkbox"
+                  className="accent-[#F43F78]"
+                  checked={settingsForm.maribankEnabled !== false}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, maribankEnabled: e.target.checked }))
+                  }
+                />
+                <span>MariBank Online</span>
+              </label>
+              <label className="flex items-center gap-2 text-xs font-medium text-[#29232A]">
+                <input
+                  type="checkbox"
+                  className="accent-[#F43F78]"
+                  checked={settingsForm.meetupEnabled !== false}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, meetupEnabled: e.target.checked }))
+                  }
+                />
+                <span>Meet-Up</span>
+              </label>
+              <label className="flex items-center gap-2 text-xs font-medium text-[#29232A]">
+                <input
+                  type="checkbox"
+                  className="accent-[#F43F78]"
+                  checked={settingsForm.jntEnabled !== false}
+                  onChange={(e) =>
+                    setSettingsForm((s) => ({ ...s, jntEnabled: e.target.checked }))
+                  }
+                />
+                <span>J&amp;T Express</span>
+              </label>
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingSettings}
+              className="pink-btn-primary px-6 py-3 rounded-full text-sm font-medium"
+            >
+              {savingSettings ? 'Saving Settings...' : 'Save Website Settings'}
+            </button>
+          </form>
+        )}
+
+        {/* Shared Modal: Edit Studio Rate Card & Printing Service */}
+        {editingProduct && (
+          <div className="fixed inset-0 z-50 bg-[#29232A]/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+            <form
+              onSubmit={handleSaveProduct}
+              className="bg-white border border-[#FCE4EC] rounded-[28px] max-w-2xl w-full p-6 space-y-4 shadow-2xl my-auto max-h-[92vh] overflow-y-auto"
+            >
+              <div className="flex items-center justify-between border-b border-[#FCE4EC] pb-3">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#F43F78]">
+                    Official Studio Rates Editor
+                  </p>
+                  <h3 className="text-lg font-semibold text-[#29232A]">
+                    {editingProduct.id ? `Edit: ${editingProduct.name}` : 'Add Studio Rate Service'}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingProduct(null)}
+                  className="p-1.5 rounded-full hover:bg-[#FCE4EC]/40"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    Service Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editingProduct.name || ''}
+                    onChange={(e) =>
+                      setEditingProduct((p) => (p ? { ...p, name: e.target.value } : null))
+                    }
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-4 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#29232A] mb-1">
+                      Category *
+                    </label>
+                    <select
+                      value={editingProduct.categoryId || ''}
+                      onChange={(e) =>
+                        setEditingProduct((p) =>
+                          p ? { ...p, categoryId: e.target.value } : null,
+                        )
+                      }
+                      className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2.5 text-sm"
+                    >
+                      {categories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#29232A] mb-1">
+                      Turnaround
+                    </label>
+                    <input
+                      type="text"
+                      value={editingProduct.turnaround || ''}
+                      onChange={(e) =>
+                        setEditingProduct((p) =>
+                          p ? { ...p, turnaround: e.target.value } : null,
+                        )
+                      }
+                      placeholder="Same Day"
+                      className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#29232A] mb-1">
+                      Starting / Base Price (PHP) *
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      required
+                      value={editingProduct.basePrice ?? 0}
+                      onChange={(e) =>
+                        setEditingProduct((p) =>
+                          p ? { ...p, basePrice: Number(e.target.value) } : null,
+                        )
+                      }
+                      className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2.5 text-sm font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#29232A] mb-1">
+                      Default Unit Label *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={editingProduct.unitLabel || ''}
+                      onChange={(e) =>
+                        setEditingProduct((p) =>
+                          p ? { ...p, unitLabel: e.target.value } : null,
+                        )
+                      }
+                      placeholder="per page"
+                      className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    Description *
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    value={editingProduct.description || ''}
+                    onChange={(e) =>
+                      setEditingProduct((p) =>
+                        p ? { ...p, description: e.target.value } : null,
+                      )
+                    }
+                    className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-sm"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#29232A] mb-1">
+                      Important Note (Amber Notice on Rate Card)
+                    </label>
+                    <input
+                      type="text"
+                      value={editingProduct.importantNote || ''}
+                      onChange={(e) =>
+                        setEditingProduct((p) =>
+                          p ? { ...p, importantNote: e.target.value } : null,
+                        )
+                      }
+                      placeholder="e.g., Files must be ready to print."
+                      className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#29232A] mb-1">
+                      Specification Hint (Customer Placeholder)
+                    </label>
+                    <input
+                      type="text"
+                      value={editingProduct.specHint || ''}
+                      onChange={(e) =>
+                        setEditingProduct((p) =>
+                          p ? { ...p, specHint: e.target.value } : null,
+                        )
+                      }
+                      placeholder="Paper size, color, finish..."
+                      className="w-full rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+
+                {/* Dynamic Rate Tiers / Pricelist Options Editor */}
+                <div className="rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-[#29232A]">
+                        Pricelist Rate Tiers ({(editingProduct.priceOptions || []).length})
+                      </p>
+                      <p className="text-[11px] text-[#89818A]">
+                        Add paper sizes, B&amp;W / Colored tiers, or lamination options shown inside this Studio Rate card.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingProduct((p) =>
+                          p
+                            ? {
+                                ...p,
+                                priceOptions: [
+                                  ...(p.priceOptions || []),
+                                  {
+                                    id: `rate-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                    group: 'Standard Rates',
+                                    label: '',
+                                    price: Number(p.basePrice || 0),
+                                    unitLabel: p.unitLabel || 'per page',
+                                  },
+                                ],
+                              }
+                            : null,
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white border border-[#F8A8C5] text-xs font-semibold text-[#F43F78] hover:bg-[#FCE4EC]/40"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Rate Tier</span>
+                    </button>
+                  </div>
+
+                  {(editingProduct.priceOptions || []).length === 0 ? (
+                    <p className="text-[11px] text-[#89818A] italic">
+                      No rate tiers added. The storefront will display the single Base Price ({formatPhp(Number(editingProduct.basePrice || 0))}).
+                    </p>
+                  ) : (
+                    <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                      {(editingProduct.priceOptions || []).map((opt, idx) => (
+                        <div
+                          key={opt.id || idx}
+                          className="grid grid-cols-12 gap-2 items-center bg-white p-2 rounded-xl border border-[#FCE4EC]"
+                        >
+                          <input
+                            type="text"
+                            value={opt.group || ''}
+                            onChange={(e) => {
+                              const next = [...(editingProduct.priceOptions || [])];
+                              next[idx] = { ...next[idx], group: e.target.value };
+                              setEditingProduct((p) => (p ? { ...p, priceOptions: next } : null));
+                            }}
+                            placeholder="Group (e.g. Plain Text)"
+                            className="col-span-12 sm:col-span-3 rounded-xl border border-[#FCE4EC] bg-[#FFF9FC] px-2.5 py-1.5 text-xs"
+                          />
+                          <input
+                            type="text"
+                            required
+                            value={opt.label}
+                            onChange={(e) => {
+                              const next = [...(editingProduct.priceOptions || [])];
+                              next[idx] = { ...next[idx], label: e.target.value };
+                              setEditingProduct((p) => (p ? { ...p, priceOptions: next } : null));
+                            }}
+                            placeholder="Rate label (e.g. A4 Size)"
+                            className="col-span-12 sm:col-span-4 rounded-xl border border-[#FCE4EC] bg-[#FFF9FC] px-2.5 py-1.5 text-xs"
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            required
+                            value={opt.price}
+                            onChange={(e) => {
+                              const next = [...(editingProduct.priceOptions || [])];
+                              next[idx] = { ...next[idx], price: Number(e.target.value) };
+                              setEditingProduct((p) => (p ? { ...p, priceOptions: next } : null));
+                            }}
+                            placeholder="₱"
+                            className="col-span-5 sm:col-span-2 rounded-xl border border-[#FCE4EC] bg-[#FFF9FC] px-2.5 py-1.5 text-xs font-mono"
+                          />
+                          <input
+                            type="text"
+                            value={opt.unitLabel || ''}
+                            onChange={(e) => {
+                              const next = [...(editingProduct.priceOptions || [])];
+                              next[idx] = { ...next[idx], unitLabel: e.target.value };
+                              setEditingProduct((p) => (p ? { ...p, priceOptions: next } : null));
+                            }}
+                            placeholder="per page"
+                            className="col-span-5 sm:col-span-2 rounded-xl border border-[#FCE4EC] bg-[#FFF9FC] px-2.5 py-1.5 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = [...(editingProduct.priceOptions || [])];
+                              next.splice(idx, 1);
+                              setEditingProduct((p) => (p ? { ...p, priceOptions: next } : null));
+                            }}
+                            aria-label="Remove rate tier"
+                            className="col-span-2 sm:col-span-1 p-1.5 rounded-full text-[#89818A] hover:text-red-600 flex items-center justify-center"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#29232A] mb-1">
+                    Product Image
+                  </label>
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="text"
+                      value={editingProduct.imageUrl || ''}
+                      onChange={(e) =>
+                        setEditingProduct((p) =>
+                          p ? { ...p, imageUrl: e.target.value } : null,
+                        )
+                      }
+                      placeholder="/api/uploads/..."
+                      className="flex-1 rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] px-3.5 py-2 text-xs"
+                    />
+                    <label className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-[#FCE4EC] text-xs font-medium cursor-pointer hover:bg-[#FCE4EC]/40 shrink-0">
+                      <Upload className="w-3.5 h-3.5 text-[#F43F78]" />
+                      <span>{uploadingProdImg ? 'Uploading...' : 'Upload'}</span>
+                      <input
+                        type="file"
+                        accept=".jpg,.jpeg,.png,.webp"
+                        onChange={handleProductImageUpload}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-6 pt-1">
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-[#29232A]">
+                    <input
+                      type="checkbox"
+                      className="accent-[#F43F78]"
+                      checked={editingProduct.active !== false}
+                      onChange={(e) =>
+                        setEditingProduct((p) => (p ? { ...p, active: e.target.checked } : null))
+                      }
+                    />
+                    <span>Enabled in Official Studio Rates</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-[#29232A]">
+                    <input
+                      type="checkbox"
+                      className="accent-[#F43F78]"
+                      checked={Boolean(editingProduct.popular)}
+                      onChange={(e) =>
+                        setEditingProduct((p) => (p ? { ...p, popular: e.target.checked } : null))
+                      }
+                    />
+                    <span>Featured / Popular</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-[#FCE4EC]">
+                <button
+                  type="button"
+                  onClick={() => setEditingProduct(null)}
+                  className="px-4 py-2 rounded-full border border-[#FCE4EC] text-xs font-medium text-[#29232A]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingProduct || uploadingProdImg}
+                  className="pink-btn-primary px-5 py-2 rounded-full text-xs font-medium"
+                >
+                  {savingProduct ? 'Saving...' : 'Save Studio Rate'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Remix JM\u0027s Layout and Printing Services",
+  "description": "Online ordering, design upload, GCash PayMongo checkout, order tracking, and admin management platform for JM\u0027s Layout and Printing Services.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
