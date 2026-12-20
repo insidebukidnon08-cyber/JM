@@ -5,6 +5,7 @@ export const ADMIN_PERMISSION_LIST = [
   { key: 'orders', label: 'Orders & Proof Approval' },
   { key: 'queue', label: 'Production Queue' },
   { key: 'products', label: 'Products & MOQ' },
+  { key: 'featured-clients', label: 'Featured Clients' },
   { key: 'studio-rates', label: 'Studio Rates' },
   { key: 'payments', label: 'Payment Verification' },
   { key: 'promotions', label: 'Promotions' },

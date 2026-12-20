@@ -19,7 +19,14 @@ import { BUSINESS_LOGO_URL } from '../data/seedCatalog';
 import { signInWithGoogle } from '../lib/firebase';
 import type { BusinessSettings, SeasonalTheme } from '../types';
 
-export type ActiveRoute = 'home' | 'services' | 'about' | 'influencers' | 'orders' | 'admin';
+export type ActiveRoute =
+  | 'home'
+  | 'services'
+  | 'about'
+  | 'influencers'
+  | 'badges'
+  | 'orders'
+  | 'admin';
 
 export interface ClientNotificationItem {
   id: string;
@@ -86,6 +93,7 @@ export function Navbar({
     { id: 'services', label: 'Services' },
     { id: 'about', label: 'About Us' },
     { id: 'influencers', label: 'Influencer Clients' },
+    { id: 'badges', label: 'Badges & Achievements' },
     { id: 'orders', label: 'My Orders' },
     { id: 'admin', label: 'Admin' },
   ];
@@ -207,20 +215,38 @@ export function Navbar({
           </button>
 
           {/* Zone 2: Frosted Glass Nav Pill Group */}
-          <nav className="hidden md:flex items-center gap-1 lg:gap-1.5 p-1.5 rounded-full glass-nav-track text-xs lg:text-sm font-medium">
+          <nav className="hidden md:flex items-center gap-0.5 lg:gap-1 p-1.5 rounded-full glass-nav-track text-xs xl:text-[13px] font-medium min-w-0">
             {navItems.map((item) => {
               const isActive = activeRoute === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  title={item.id === 'influencers' ? 'Featured Influencer & Vlogger Clients' : undefined}
+                  title={
+                    item.id === 'influencers'
+                      ? 'Featured Influencer & Vlogger Clients'
+                      : item.id === 'badges'
+                        ? 'Badges & Achievements'
+                        : undefined
+                  }
                   onClick={() => handleLinkClick(item.id)}
-                  className={`px-2.5 lg:px-3.5 py-1.5 rounded-full whitespace-nowrap shrink-0 glass-nav-pill ${
+                  className={`px-2 lg:px-2.5 xl:px-3 py-1.5 rounded-full whitespace-nowrap shrink-0 glass-nav-pill ${
                     isActive ? 'glass-nav-pill-active' : ''
                   }`}
                 >
-                  {item.label}
+                  {item.id === 'badges' ? (
+                    <>
+                      <span className="hidden xl:inline">Badges &amp; Achievements</span>
+                      <span className="xl:hidden">Badges</span>
+                    </>
+                  ) : item.id === 'influencers' ? (
+                    <>
+                      <span className="hidden xl:inline">Influencer Clients</span>
+                      <span className="xl:hidden">Influencers</span>
+                    </>
+                  ) : (
+                    item.label
+                  )}
                 </button>
               );
             })}

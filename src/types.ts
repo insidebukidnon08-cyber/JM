@@ -812,3 +812,22 @@ export interface PromoStatsSummary {
   activePromosCount: number;
   pendingFbVerificationCount: number;
 }
+
+export interface FeaturedClient {
+  id: string;
+  name: string;
+  role: string;
+  badgeLabel: string;
+  description: string;
+  quote?: string;
+  imageUrl: string;
+  socialUrl?: string;
+  isSpotlight: boolean;
+  active: boolean;
+  sortOrder: number;
+  approvedConfirmed: boolean;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+

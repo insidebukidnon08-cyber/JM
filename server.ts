@@ -7,6 +7,7 @@ import multer from 'multer';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { requireAuth, requireAdmin, PRIMARY_ADMIN_EMAIL, isAdminEmail, type AuthRequest } from './src/middleware/auth.ts';
+import { adminAuth } from './src/lib/firebase-admin.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
@@ -16,9 +17,201 @@ const LEDGER_FILE = path.resolve(DATA_DIR, 'paymongo-ledger.json');
 const PROMOS_FILE = path.resolve(DATA_DIR, 'promotions.json');
 const RESTRICTED_USERS_FILE = path.resolve(DATA_DIR, 'restricted-users.json');
 const VERIFIED_FOLLOWERS_FILE = path.resolve(DATA_DIR, 'verified-fb-followers.json');
+const ANALYTICS_FILE = path.resolve(DATA_DIR, 'site-analytics.json');
+const SEAL_KEY_FILE = path.resolve(DATA_DIR, 'site-seal-key.json');
+const FEATURED_CLIENTS_FILE = path.resolve(DATA_DIR, 'featured-clients.json');
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
+
+interface SiteSealKeyState {
+  secret: string;
+  registryId: string;
+  createdAt: string;
+}
+
+function loadOrCreateSiteSealKey(): SiteSealKeyState {
+  const envSecret = process.env.SITE_SEAL_SECRET?.trim();
+  try {
+    if (fs.existsSync(SEAL_KEY_FILE)) {
+      const raw = fs.readFileSync(SEAL_KEY_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<SiteSealKeyState>;
+      if (parsed.secret && parsed.registryId && parsed.createdAt) {
+        return {
+          secret: envSecret || parsed.secret,
+          registryId: parsed.registryId,
+          createdAt: parsed.createdAt,
+        };
+      }
+    }
+  } catch (err) {
+    console.error('Failed to read site seal key file:', err);
+  }
+  const secret = envSecret || crypto.randomBytes(32).toString('hex');
+  const idDigest = crypto
+    .createHash('sha256')
+    .update(`JMS-OFFICIAL:${secret}`)
+    .digest('hex')
+    .toUpperCase();
+  const registryId = `JMS-PH-2026-${idDigest.slice(0, 4)}-${idDigest.slice(4, 8)}`;
+  const state: SiteSealKeyState = {
+    secret,
+    registryId,
+    createdAt: new Date().toISOString(),
+  };
+  try {
+    fs.writeFileSync(SEAL_KEY_FILE, JSON.stringify(state, null, 2), 'utf8');
+  } catch (err) {
+    console.error('Failed to persist site seal key:', err);
+  }
+  return state;
+}
+
+const siteSealKey = loadOrCreateSiteSealKey();
+
+interface FeaturedClientRecord {
+  id: string;
+  name: string;
+  role: string;
+  badgeLabel: string;
+  description: string;
+  quote?: string;
+  imageUrl: string;
+  socialUrl?: string;
+  isSpotlight: boolean;
+  active: boolean;
+  sortOrder: number;
+  approvedConfirmed: boolean;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+const DEFAULT_FEATURED_CLIENTS: FeaturedClientRecord[] = [
+  {
+    id: 'client-gerelie-magalso',
+    name: 'Ms. Gerelie Magalso',
+    role: 'Content Creator & Vlogger',
+    badgeLabel: 'First Ever Influencer & Vlogger Client',
+    description:
+      "We are proud to feature Ms. Gerelie Magalso as the very first influencer and vlogger client to trust JM's Layout and Printing Services. Having a local content creator choose our studio marks a memorable milestone in our two-year print and layout journey.",
+    quote: '',
+    imageUrl: '/src/assets/images/influencer_gerelie_phone_1797746981408.jpg',
+    socialUrl: '',
+    isSpotlight: true,
+    active: true,
+    sortOrder: 0,
+    approvedConfirmed: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+];
+
+function loadFeaturedClients(): FeaturedClientRecord[] {
+  try {
+    if (fs.existsSync(FEATURED_CLIENTS_FILE)) {
+      const raw = fs.readFileSync(FEATURED_CLIENTS_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (item): item is FeaturedClientRecord =>
+            Boolean(item && typeof item === 'object' && typeof (item as FeaturedClientRecord).id === 'string'),
+        );
+      }
+    }
+  } catch (err) {
+    console.error('Failed to read featured clients store:', err);
+  }
+  const initial = DEFAULT_FEATURED_CLIENTS.map((c) => ({ ...c }));
+  saveFeaturedClients(initial);
+  return initial;
+}
+
+function saveFeaturedClients(clients: FeaturedClientRecord[]): void {
+  try {
+    fs.writeFileSync(FEATURED_CLIENTS_FILE, JSON.stringify(clients, null, 2), 'utf8');
+  } catch (err) {
+    console.error('Failed to persist featured clients store:', err);
+  }
+}
+
+let featuredClients: FeaturedClientRecord[] = loadFeaturedClients();
+
+function sortFeaturedClients(list: FeaturedClientRecord[]): FeaturedClientRecord[] {
+  return [...list].sort((a, b) => {
+    if (a.isSpotlight !== b.isSpotlight) return a.isSpotlight ? -1 : 1;
+    if ((a.sortOrder ?? 0) !== (b.sortOrder ?? 0)) return (a.sortOrder ?? 0) - (b.sortOrder ?? 0);
+    return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+  });
+}
+
+function isSafeClientImageUrl(raw: string): boolean {
+  const val = raw.trim();
+  if (!val || val.length > 500) return false;
+  if (/^\/api\/uploads\/[a-zA-Z0-9_.-]+$/.test(val)) return true;
+  if (/^\/src\/assets\/[a-zA-Z0-9_./-]+$/.test(val) && !val.includes('..')) return true;
+  if (/^\/assets\/[a-zA-Z0-9_./-]+$/.test(val) && !val.includes('..')) return true;
+  try {
+    const u = new URL(val);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function isSafeOptionalHttpUrl(raw: string): boolean {
+  const val = raw.trim();
+  if (!val) return true;
+  if (val.length > 400) return false;
+  try {
+    const u = new URL(val);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function matchesImageMagicBytes(buffer: Buffer, ext: string): boolean {
+  if (buffer.length < 12) return false;
+  if (ext === '.jpg' || ext === '.jpeg') {
+    return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (ext === '.png') {
+    return (
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47
+    );
+  }
+  if (ext === '.webp') {
+    return (
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  return false;
+}
+
+function removeLocalClientImageIfUnused(imageUrl: string, excludeId?: string): void {
+  if (!/^\/api\/uploads\/client_[a-zA-Z0-9-]+\.(jpg|jpeg|png|webp)$/.test(imageUrl)) {
+    return;
+  }
+  const stillUsed = featuredClients.some(
+    (c) => c.id !== excludeId && c.imageUrl === imageUrl,
+  );
+  if (stillUsed) return;
+  const safeName = path.basename(imageUrl);
+  const resolved = path.resolve(UPLOADS_DIR, safeName);
+  if (!resolved.startsWith(UPLOADS_DIR + path.sep)) return;
+  try {
+    if (fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
+    }
+  } catch (err) {
+    console.warn('Failed to clean up unused client image:', err);
+  }
+}
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -294,6 +487,149 @@ function saveVerifiedFollowersStore(store: Record<string, ServerVerifiedFollower
 }
 
 const verifiedFollowersStore: Record<string, ServerVerifiedFollower> = loadVerifiedFollowersStore();
+
+interface VisitorRecord {
+  firstSeenAt: string;
+  lastSeenAt: string;
+  visits: number;
+  lastDevice?: string;
+  lastPage?: string;
+  lastUserUid?: string;
+  lastUserName?: string;
+  lastUserEmail?: string;
+}
+
+interface VisitLogEntry {
+  id: string;
+  visitorId: string;
+  visitedAt: string;
+  device: string;
+  page: string;
+  isSignedIn: boolean;
+  userUid?: string;
+  userName?: string;
+  userEmail?: string;
+}
+
+interface SiteAnalyticsState {
+  totalPageViews: number;
+  uniqueVisitors: Record<string, VisitorRecord>;
+  dailyViews: Record<string, number>;
+  recentVisits: VisitLogEntry[];
+  lastVisitAt: string | null;
+}
+
+const MAX_RECENT_VISITS = 150;
+
+function parseDeviceLabel(userAgent: string): string {
+  const ua = userAgent || '';
+  if (/iPad|Tablet/i.test(ua)) return 'Tablet';
+  if (/iPhone/i.test(ua)) return 'Mobile (iPhone)';
+  if (/Android/i.test(ua)) return /Mobile/i.test(ua) ? 'Mobile (Android)' : 'Tablet (Android)';
+  if (/Windows/i.test(ua)) return 'Desktop (Windows)';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'Desktop (Mac)';
+  if (/CrOS/i.test(ua)) return 'Desktop (ChromeOS)';
+  if (/Linux/i.test(ua)) return 'Desktop (Linux)';
+  return 'Web Browser';
+}
+
+function sanitizePagePath(raw: unknown): string {
+  const str = typeof raw === 'string' ? raw.trim() : '/';
+  if (!str) return '/';
+  const cleaned = str.split('?')[0].split('#')[0].slice(0, 80);
+  if (!cleaned.startsWith('/')) return `/${cleaned}`.slice(0, 80);
+  return cleaned;
+}
+
+function maskVisitorId(visitorId: string): string {
+  if (!visitorId) return 'guest';
+  if (visitorId.length <= 8) return visitorId;
+  return `${visitorId.slice(0, 6)}···${visitorId.slice(-4)}`;
+}
+
+async function tryVerifyOptionalUser(
+  req: express.Request,
+): Promise<{ uid: string; email?: string; name?: string } | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token) return null;
+  try {
+    const decoded = await adminAuth.verifyIdToken(token);
+    if (!decoded?.uid) return null;
+    const email = typeof decoded.email === 'string' ? decoded.email.trim().slice(0, 160) : undefined;
+    const rawName =
+      typeof decoded.name === 'string' && decoded.name.trim()
+        ? decoded.name.trim()
+        : email
+          ? email.split('@')[0]
+          : undefined;
+    return {
+      uid: decoded.uid,
+      email,
+      name: rawName ? rawName.slice(0, 120) : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function getManilaDateKey(date = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Manila',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+function loadSiteAnalytics(): SiteAnalyticsState {
+  try {
+    if (fs.existsSync(ANALYTICS_FILE)) {
+      const raw = fs.readFileSync(ANALYTICS_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<SiteAnalyticsState>;
+      return {
+        totalPageViews:
+          typeof parsed.totalPageViews === 'number' && Number.isFinite(parsed.totalPageViews)
+            ? Math.max(0, Math.floor(parsed.totalPageViews))
+            : 0,
+        uniqueVisitors:
+          parsed.uniqueVisitors && typeof parsed.uniqueVisitors === 'object'
+            ? parsed.uniqueVisitors
+            : {},
+        dailyViews:
+          parsed.dailyViews && typeof parsed.dailyViews === 'object' ? parsed.dailyViews : {},
+        recentVisits: Array.isArray(parsed.recentVisits)
+          ? parsed.recentVisits.slice(0, MAX_RECENT_VISITS)
+          : [],
+        lastVisitAt: typeof parsed.lastVisitAt === 'string' ? parsed.lastVisitAt : null,
+      };
+    }
+  } catch (err) {
+    console.error('Failed to read site analytics store:', err);
+  }
+  return {
+    totalPageViews: 0,
+    uniqueVisitors: {},
+    dailyViews: {},
+    recentVisits: [],
+    lastVisitAt: null,
+  };
+}
+
+function saveSiteAnalytics(state: SiteAnalyticsState): void {
+  try {
+    fs.writeFileSync(ANALYTICS_FILE, JSON.stringify(state, null, 2), 'utf8');
+  } catch (err) {
+    console.error('Failed to persist site analytics store:', err);
+  }
+}
+
+const siteAnalytics: SiteAnalyticsState = loadSiteAnalytics();
 
 function verifyPaymongoSignature(rawBody: Buffer, signatureHeader: string | undefined, secret: string): boolean {
   if (!signatureHeader || !secret) return false;
@@ -1854,6 +2190,538 @@ async function startServer() {
     }
     savePromoStore(promoStore);
     res.json({ redemption });
+  });
+
+  // Public: Server-signed Official Site Authenticity Seal certificate (HMAC-SHA256)
+  app.get('/api/site/verify-seal', (req, res) => {
+    const rawHost = String(req.headers['x-forwarded-host'] || req.get('host') || '').trim();
+    const requestHost = rawHost.split(',')[0].trim().toLowerCase().slice(0, 180);
+    const officialBase =
+      process.env.APP_URL && !process.env.APP_URL.includes('MY_APP_URL')
+        ? process.env.APP_URL.replace(/\/$/, '')
+        : '';
+    let officialHost = requestHost;
+    if (officialBase) {
+      try {
+        officialHost = new URL(officialBase).host.toLowerCase();
+      } catch {
+        officialHost = requestHost;
+      }
+    }
+
+    const hostMatches =
+      !officialBase ||
+      requestHost === officialHost ||
+      requestHost.startsWith('localhost:') ||
+      requestHost.startsWith('127.0.0.1:') ||
+      requestHost.endsWith('.run.app');
+
+    const issuedAt = new Date().toISOString();
+    const dayStamp = issuedAt.slice(0, 10);
+    const businessName = "JM's Layout and Printing Services";
+    const ownerName = 'Jay Matt E. Catalan';
+    const payload = `${siteSealKey.registryId}|${requestHost}|${businessName}|${ownerName}|${dayStamp}`;
+    const signature = crypto
+      .createHmac('sha256', siteSealKey.secret)
+      .update(payload)
+      .digest('hex')
+      .toUpperCase();
+    const fingerprint = `${signature.slice(0, 4)} · ${signature.slice(4, 8)} · ${signature.slice(8, 12)} · ${signature.slice(12, 16)}`;
+
+    res.json({
+      verified: hostMatches,
+      registryId: siteSealKey.registryId,
+      businessName,
+      ownerName,
+      host: requestHost,
+      officialHost,
+      algorithm: 'HMAC-SHA256',
+      issuedAt,
+      registeredSince: siteSealKey.createdAt,
+      fingerprint,
+      signaturePrefix: signature.slice(0, 32),
+      year: 2026,
+    });
+  });
+
+  // Public: Record a real storefront view session (exposes zero counts to callers)
+  app.post('/api/analytics/visit', async (req, res) => {
+    const rawId = typeof req.body?.visitorId === 'string' ? req.body.visitorId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{8,128}$/.test(rawId)) {
+      res.status(400).json({ error: 'Invalid visitor identifier.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const todayKey = getManilaDateKey();
+    const device = parseDeviceLabel(String(req.headers['user-agent'] || ''));
+    const page = sanitizePagePath(req.body?.page);
+    const verifiedUser = await tryVerifyOptionalUser(req);
+
+    siteAnalytics.totalPageViews += 1;
+    siteAnalytics.dailyViews[todayKey] = (siteAnalytics.dailyViews[todayKey] || 0) + 1;
+    siteAnalytics.lastVisitAt = now;
+
+    const existing = siteAnalytics.uniqueVisitors[rawId];
+    if (existing) {
+      existing.lastSeenAt = now;
+      existing.visits = (existing.visits || 0) + 1;
+      existing.lastDevice = device;
+      existing.lastPage = page;
+      if (verifiedUser) {
+        existing.lastUserUid = verifiedUser.uid;
+        if (verifiedUser.name) existing.lastUserName = verifiedUser.name;
+        if (verifiedUser.email) existing.lastUserEmail = verifiedUser.email;
+      }
+    } else {
+      siteAnalytics.uniqueVisitors[rawId] = {
+        firstSeenAt: now,
+        lastSeenAt: now,
+        visits: 1,
+        lastDevice: device,
+        lastPage: page,
+        ...(verifiedUser
+          ? {
+              lastUserUid: verifiedUser.uid,
+              ...(verifiedUser.name ? { lastUserName: verifiedUser.name } : {}),
+              ...(verifiedUser.email ? { lastUserEmail: verifiedUser.email } : {}),
+            }
+          : {}),
+      };
+    }
+
+    const activeUserUid = verifiedUser?.uid || existing?.lastUserUid;
+    const activeUserName = verifiedUser?.name || existing?.lastUserName;
+    const activeUserEmail = verifiedUser?.email || existing?.lastUserEmail;
+
+    const entry: VisitLogEntry = {
+      id: `v_${crypto.randomUUID()}`,
+      visitorId: rawId,
+      visitedAt: now,
+      device,
+      page,
+      isSignedIn: Boolean(activeUserUid),
+      ...(activeUserUid ? { userUid: activeUserUid } : {}),
+      ...(activeUserName ? { userName: activeUserName } : {}),
+      ...(activeUserEmail ? { userEmail: activeUserEmail } : {}),
+    };
+    siteAnalytics.recentVisits.unshift(entry);
+    if (siteAnalytics.recentVisits.length > MAX_RECENT_VISITS) {
+      siteAnalytics.recentVisits = siteAnalytics.recentVisits.slice(0, MAX_RECENT_VISITS);
+    }
+
+    saveSiteAnalytics(siteAnalytics);
+    res.json({ ok: true });
+  });
+
+  // Authenticated: Link a verified signed-in user to their visitorId without double-counting page views
+  app.post('/api/analytics/identify', requireAuth, (req: AuthRequest, res) => {
+    const rawId = typeof req.body?.visitorId === 'string' ? req.body.visitorId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{8,128}$/.test(rawId)) {
+      res.status(400).json({ error: 'Invalid visitor identifier.' });
+      return;
+    }
+
+    const uid = req.user!.uid;
+    const email =
+      typeof req.user?.email === 'string' ? req.user.email.trim().slice(0, 160) : undefined;
+    const rawName =
+      typeof req.user?.name === 'string' && req.user.name.trim()
+        ? req.user.name.trim()
+        : email
+          ? email.split('@')[0]
+          : undefined;
+    const name = rawName ? rawName.slice(0, 120) : undefined;
+    const device = parseDeviceLabel(String(req.headers['user-agent'] || ''));
+    const page = sanitizePagePath(req.body?.page);
+    const now = new Date().toISOString();
+
+    const existing = siteAnalytics.uniqueVisitors[rawId];
+    if (existing) {
+      existing.lastSeenAt = now;
+      existing.lastDevice = device;
+      existing.lastPage = page;
+      existing.lastUserUid = uid;
+      if (name) existing.lastUserName = name;
+      if (email) existing.lastUserEmail = email;
+    } else {
+      siteAnalytics.uniqueVisitors[rawId] = {
+        firstSeenAt: now,
+        lastSeenAt: now,
+        visits: 1,
+        lastDevice: device,
+        lastPage: page,
+        lastUserUid: uid,
+        ...(name ? { lastUserName: name } : {}),
+        ...(email ? { lastUserEmail: email } : {}),
+      };
+    }
+
+    // Backfill the most recent anonymous visit from this same visitorId so the log shows who visited
+    const latestFromVisitor = siteAnalytics.recentVisits.find((v) => v.visitorId === rawId);
+    if (latestFromVisitor && !latestFromVisitor.isSignedIn) {
+      latestFromVisitor.isSignedIn = true;
+      latestFromVisitor.userUid = uid;
+      if (name) latestFromVisitor.userName = name;
+      if (email) latestFromVisitor.userEmail = email;
+    } else if (!latestFromVisitor || latestFromVisitor.userUid !== uid) {
+      siteAnalytics.recentVisits.unshift({
+        id: `v_${crypto.randomUUID()}`,
+        visitorId: rawId,
+        visitedAt: now,
+        device,
+        page,
+        isSignedIn: true,
+        userUid: uid,
+        ...(name ? { userName: name } : {}),
+        ...(email ? { userEmail: email } : {}),
+      });
+      if (siteAnalytics.recentVisits.length > MAX_RECENT_VISITS) {
+        siteAnalytics.recentVisits = siteAnalytics.recentVisits.slice(0, MAX_RECENT_VISITS);
+      }
+    }
+
+    saveSiteAnalytics(siteAnalytics);
+    res.json({ ok: true });
+  });
+
+  // Admin-only: Real site view, unique visitor analytics, and recent visitor log
+  app.get('/api/admin/analytics', requireAdmin, (_req: AuthRequest, res) => {
+    const todayKey = getManilaDateKey();
+    const visitorEntries = Object.entries(siteAnalytics.uniqueVisitors);
+
+    const signedInByUid = new Map<
+      string,
+      {
+        uid: string;
+        name: string;
+        email: string;
+        lastSeenAt: string;
+        visits: number;
+        lastDevice: string;
+        lastPage: string;
+      }
+    >();
+
+    for (const [, rec] of visitorEntries) {
+      if (!rec.lastUserUid) continue;
+      const prev = signedInByUid.get(rec.lastUserUid);
+      if (!prev) {
+        signedInByUid.set(rec.lastUserUid, {
+          uid: rec.lastUserUid,
+          name: rec.lastUserName || rec.lastUserEmail?.split('@')[0] || 'Customer',
+          email: rec.lastUserEmail || '',
+          lastSeenAt: rec.lastSeenAt,
+          visits: rec.visits || 1,
+          lastDevice: rec.lastDevice || 'Web Browser',
+          lastPage: rec.lastPage || '/',
+        });
+      } else {
+        prev.visits += rec.visits || 1;
+        if (rec.lastSeenAt > prev.lastSeenAt) {
+          prev.lastSeenAt = rec.lastSeenAt;
+          prev.lastDevice = rec.lastDevice || prev.lastDevice;
+          prev.lastPage = rec.lastPage || prev.lastPage;
+          if (rec.lastUserName) prev.name = rec.lastUserName;
+          if (rec.lastUserEmail) prev.email = rec.lastUserEmail;
+        }
+      }
+    }
+
+    const signedInVisitors = Array.from(signedInByUid.values()).sort((a, b) =>
+      b.lastSeenAt.localeCompare(a.lastSeenAt),
+    );
+
+    const recentVisits = siteAnalytics.recentVisits.slice(0, 100).map((entry) => {
+      const rec = siteAnalytics.uniqueVisitors[entry.visitorId];
+      return {
+        id: entry.id,
+        visitorLabel: maskVisitorId(entry.visitorId),
+        visitedAt: entry.visitedAt,
+        device: entry.device || 'Web Browser',
+        page: entry.page || '/',
+        visitsCount: rec?.visits || 1,
+        isSignedIn: Boolean(entry.isSignedIn),
+        userUid: entry.userUid,
+        userName: entry.userName,
+        userEmail: entry.userEmail,
+      };
+    });
+
+    res.json({
+      totalPageViews: siteAnalytics.totalPageViews,
+      uniqueVisitors: visitorEntries.length,
+      todayViews: siteAnalytics.dailyViews[todayKey] || 0,
+      lastVisitAt: siteAnalytics.lastVisitAt,
+      signedInVisitorsCount: signedInVisitors.length,
+      signedInVisitors,
+      recentVisits,
+    });
+  });
+
+  // Public: Published Featured Clients
+  app.get('/api/featured-clients', (_req, res) => {
+    const published = sortFeaturedClients(featuredClients.filter((c) => c.active));
+    res.json({ clients: published });
+  });
+
+  // Admin: All Featured Clients (including hidden drafts)
+  app.get('/api/admin/featured-clients', requireAdmin, (_req: AuthRequest, res) => {
+    res.json({ clients: sortFeaturedClients(featuredClients) });
+  });
+
+  // Admin: Upload Featured Client Photo (JPG/PNG/WEBP, <=5MB, magic-byte validated)
+  app.post(
+    '/api/uploads/featured-client-image',
+    requireAdmin,
+    uploadMiddleware.single('file'),
+    (req: AuthRequest, res) => {
+      const file = req.file;
+      if (!file) {
+        res.status(400).json({ error: 'No image file uploaded.' });
+        return;
+      }
+      const ext = path.extname(file.originalname).toLowerCase();
+      if (!IMAGE_ALLOWED_EXTS.has(ext)) {
+        res.status(400).json({ error: 'Only JPG, PNG, and WEBP images are allowed.' });
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        res.status(400).json({ error: 'Client photo must be 5MB or smaller.' });
+        return;
+      }
+      if (!matchesImageMagicBytes(file.buffer, ext)) {
+        res.status(400).json({ error: 'Uploaded file does not match a valid JPG, PNG, or WEBP image.' });
+        return;
+      }
+
+      const storedName = `client_${crypto.randomUUID()}${ext}`;
+      const targetPath = path.resolve(UPLOADS_DIR, storedName);
+      if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+        res.status(400).json({ error: 'Invalid upload path.' });
+        return;
+      }
+
+      fs.writeFileSync(targetPath, file.buffer);
+      res.json({
+        fileName: path.basename(file.originalname).slice(0, 180),
+        storedName,
+        fileUrl: `/api/uploads/${storedName}`,
+        mimeType: file.mimetype,
+        fileSize: file.size,
+      });
+    },
+  );
+
+  // Admin: Create Featured Client
+  app.post('/api/admin/featured-clients', requireAdmin, (req: AuthRequest, res) => {
+    const body = req.body || {};
+    const name = String(body.name || '').trim().slice(0, 120);
+    const role = String(body.role || '').trim().slice(0, 120);
+    const badgeLabel = String(body.badgeLabel || 'Featured Client').trim().slice(0, 100);
+    const description = String(body.description || '').trim().slice(0, 800);
+    const quote = String(body.quote || '').trim().slice(0, 400);
+    const imageUrl = String(body.imageUrl || '').trim();
+    const socialUrl = String(body.socialUrl || '').trim();
+    const active = body.active !== false;
+    const isSpotlight = Boolean(body.isSpotlight);
+    const approvedConfirmed = Boolean(body.approvedConfirmed);
+
+    if (!name) {
+      res.status(400).json({ error: 'Client name is required.' });
+      return;
+    }
+    if (!role) {
+      res.status(400).json({ error: 'Client role or title is required.' });
+      return;
+    }
+    if (!description) {
+      res.status(400).json({ error: 'Please add a short story or description.' });
+      return;
+    }
+    if (!isSafeClientImageUrl(imageUrl)) {
+      res.status(400).json({ error: 'Please upload a valid photo or provide a valid https:// image URL.' });
+      return;
+    }
+    if (!isSafeOptionalHttpUrl(socialUrl)) {
+      res.status(400).json({ error: 'Social link must start with https:// or http://.' });
+      return;
+    }
+    if (!approvedConfirmed) {
+      res.status(400).json({
+        error: 'Please confirm that this is an approved photo with permission to publish.',
+      });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const nextOrder =
+      featuredClients.reduce((max, c) => Math.max(max, Number(c.sortOrder || 0)), -1) + 1;
+
+    if (isSpotlight) {
+      featuredClients = featuredClients.map((c) => ({ ...c, isSpotlight: false }));
+    }
+
+    const record: FeaturedClientRecord = {
+      id: `client_${crypto.randomUUID().slice(0, 12)}`,
+      name,
+      role,
+      badgeLabel: badgeLabel || 'Featured Client',
+      description,
+      quote,
+      imageUrl,
+      socialUrl,
+      isSpotlight,
+      active,
+      sortOrder: nextOrder,
+      approvedConfirmed: true,
+      createdAt: now,
+      updatedAt: now,
+      updatedBy: req.user?.email || 'admin',
+    };
+
+    featuredClients.push(record);
+    saveFeaturedClients(featuredClients);
+    res.status(201).json({ client: record, clients: sortFeaturedClients(featuredClients) });
+  });
+
+  // Admin: Reorder Featured Clients
+  app.post('/api/admin/featured-clients/reorder', requireAdmin, (req: AuthRequest, res) => {
+    const orderedIds = Array.isArray(req.body?.orderedIds)
+      ? (req.body.orderedIds as unknown[]).filter((v): v is string => typeof v === 'string')
+      : [];
+    if (orderedIds.length === 0) {
+      res.status(400).json({ error: 'orderedIds array is required.' });
+      return;
+    }
+    const rankMap = new Map<string, number>();
+    orderedIds.forEach((id, idx) => {
+      if (!rankMap.has(id)) rankMap.set(id, idx);
+    });
+    const now = new Date().toISOString();
+    let fallbackIdx = orderedIds.length;
+    featuredClients = featuredClients.map((c) => ({
+      ...c,
+      sortOrder: rankMap.has(c.id) ? rankMap.get(c.id)! : fallbackIdx++,
+      updatedAt: now,
+      updatedBy: req.user?.email || c.updatedBy,
+    }));
+    saveFeaturedClients(featuredClients);
+    res.json({ clients: sortFeaturedClients(featuredClients) });
+  });
+
+  // Admin: Update Featured Client
+  app.put('/api/admin/featured-clients/:id', requireAdmin, (req: AuthRequest, res) => {
+    const id = String(req.params.id || '').trim();
+    const index = featuredClients.findIndex((c) => c.id === id);
+    if (index === -1) {
+      res.status(404).json({ error: 'Featured client not found.' });
+      return;
+    }
+
+    const current = featuredClients[index];
+    const body = req.body || {};
+    const name = body.name !== undefined ? String(body.name).trim().slice(0, 120) : current.name;
+    const role = body.role !== undefined ? String(body.role).trim().slice(0, 120) : current.role;
+    const badgeLabel =
+      body.badgeLabel !== undefined
+        ? String(body.badgeLabel).trim().slice(0, 100) || 'Featured Client'
+        : current.badgeLabel;
+    const description =
+      body.description !== undefined
+        ? String(body.description).trim().slice(0, 800)
+        : current.description;
+    const quote =
+      body.quote !== undefined ? String(body.quote).trim().slice(0, 400) : current.quote || '';
+    const imageUrl =
+      body.imageUrl !== undefined ? String(body.imageUrl).trim() : current.imageUrl;
+    const socialUrl =
+      body.socialUrl !== undefined ? String(body.socialUrl).trim() : current.socialUrl || '';
+    const active = body.active !== undefined ? Boolean(body.active) : current.active;
+    const isSpotlight =
+      body.isSpotlight !== undefined ? Boolean(body.isSpotlight) : current.isSpotlight;
+    const approvedConfirmed =
+      body.approvedConfirmed !== undefined
+        ? Boolean(body.approvedConfirmed)
+        : current.approvedConfirmed;
+
+    if (!name || !role || !description) {
+      res.status(400).json({ error: 'Name, role, and description are required.' });
+      return;
+    }
+    if (!isSafeClientImageUrl(imageUrl)) {
+      res.status(400).json({ error: 'Please upload a valid photo or provide a valid https:// image URL.' });
+      return;
+    }
+    if (!isSafeOptionalHttpUrl(socialUrl)) {
+      res.status(400).json({ error: 'Social link must start with https:// or http://.' });
+      return;
+    }
+    if (active && !approvedConfirmed) {
+      res.status(400).json({
+        error: 'Please confirm that this is an approved photo with permission to publish.',
+      });
+      return;
+    }
+
+    const oldImageUrl = current.imageUrl;
+    if (isSpotlight) {
+      featuredClients = featuredClients.map((c) => ({ ...c, isSpotlight: false }));
+    }
+
+    const updated: FeaturedClientRecord = {
+      ...current,
+      name,
+      role,
+      badgeLabel,
+      description,
+      quote,
+      imageUrl,
+      socialUrl,
+      active,
+      isSpotlight,
+      approvedConfirmed,
+      updatedAt: new Date().toISOString(),
+      updatedBy: req.user?.email || 'admin',
+    };
+
+    const nextIdx = featuredClients.findIndex((c) => c.id === id);
+    if (nextIdx !== -1) {
+      featuredClients[nextIdx] = updated;
+    }
+    saveFeaturedClients(featuredClients);
+
+    if (oldImageUrl && oldImageUrl !== imageUrl) {
+      removeLocalClientImageIfUnused(oldImageUrl, id);
+    }
+
+    res.json({ client: updated, clients: sortFeaturedClients(featuredClients) });
+  });
+
+  // Admin: Delete Featured Client
+  app.delete('/api/admin/featured-clients/:id', requireAdmin, (req: AuthRequest, res) => {
+    const id = String(req.params.id || '').trim();
+    const target = featuredClients.find((c) => c.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Featured client not found.' });
+      return;
+    }
+
+    featuredClients = featuredClients.filter((c) => c.id !== id);
+    if (target.isSpotlight && featuredClients.length > 0) {
+      const nextSpotlight =
+        sortFeaturedClients(featuredClients.filter((c) => c.active))[0] ||
+        sortFeaturedClients(featuredClients)[0];
+      if (nextSpotlight) {
+        featuredClients = featuredClients.map((c) =>
+          c.id === nextSpotlight.id ? { ...c, isSpotlight: true } : c,
+        );
+      }
+    }
+    saveFeaturedClients(featuredClients);
+    removeLocalClientImageIfUnused(target.imageUrl, id);
+
+    res.json({ ok: true, clients: sortFeaturedClients(featuredClients) });
   });
 
   app.use('/api', (_req, res) => {

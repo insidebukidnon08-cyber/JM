@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, Download, MessageCircle, Printer, ShoppingBag } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { auth, consumeRedirectSignInResult, parseJsonResponse, testConnection } from './lib/firebase';
+import { auth, authFetch, consumeRedirectSignInResult, parseJsonResponse, testConnection } from './lib/firebase';
 import {
   fetchCategories,
   fetchProducts,
@@ -13,6 +13,7 @@ import {
   subscribeToCustomerOrders,
   subscribeToMyRestriction,
   subscribeToPublicSettings,
+  syncRegisteredAccountOnSignIn,
 } from './lib/firestoreStore';
 import { downloadReceiptImage, type ReceiptData } from './lib/receiptDownload';
 import {
@@ -107,6 +108,74 @@ function MainApp() {
   const prevOrderSigsRef = useRef<Record<string, string>>({});
   const [accountRestriction, setAccountRestriction] = useState<RestrictedUserRecord | null>(null);
   const [isAdminBypass, setIsAdminBypass] = useState(false);
+  const syncedRegisteredUidRef = useRef<string | null>(null);
+  const identifiedVisitorUidRef = useRef<string | null>(null);
+
+  const getOrCreateVisitorId = useCallback((): string | null => {
+    try {
+      let visitorId = localStorage.getItem('jms_visitor_id_v1') || '';
+      if (!/^[a-zA-Z0-9_-]{8,128}$/.test(visitorId)) {
+        visitorId =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? `vis_${crypto.randomUUID()}`
+            : `vis_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+        localStorage.setItem('jms_visitor_id_v1', visitorId);
+      }
+      return visitorId;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeRoute === 'admin') return;
+    try {
+      if (sessionStorage.getItem('jms_visit_recorded_v1') === '1') return;
+      const visitorId = getOrCreateVisitorId();
+      if (!visitorId) return;
+      sessionStorage.setItem('jms_visit_recorded_v1', '1');
+      const sendVisit = async () => {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (auth.currentUser) {
+          try {
+            const token = await auth.currentUser.getIdToken();
+            if (token) headers.Authorization = `Bearer ${token}`;
+          } catch {
+            // continue anonymously if token unavailable
+          }
+        }
+        await fetch('/api/analytics/visit', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ visitorId, page: window.location.pathname || '/' }),
+        });
+      };
+      void sendVisit().catch(() => {
+        try {
+          sessionStorage.removeItem('jms_visit_recorded_v1');
+        } catch {
+          // ignore storage error
+        }
+      });
+    } catch {
+      // ignore analytics errors if storage blocked
+    }
+  }, [activeRoute, getOrCreateVisitorId]);
+
+  useEffect(() => {
+    if (!user || activeRoute === 'admin') return;
+    if (identifiedVisitorUidRef.current === user.uid) return;
+    const visitorId = getOrCreateVisitorId();
+    if (!visitorId) return;
+    identifiedVisitorUidRef.current = user.uid;
+    void authFetch('/api/analytics/identify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ visitorId, page: window.location.pathname || '/' }),
+    }).catch(() => {
+      identifiedVisitorUidRef.current = null;
+    });
+  }, [user, activeRoute, getOrCreateVisitorId]);
 
   useEffect(() => {
     testConnection();
@@ -121,7 +190,32 @@ function MainApp() {
     if (!user) {
       setAccountRestriction(null);
       setIsAdminBypass(false);
+      syncedRegisteredUidRef.current = null;
+      identifiedVisitorUidRef.current = null;
       return;
+    }
+
+    if (user.email && syncedRegisteredUidRef.current !== user.uid) {
+      syncedRegisteredUidRef.current = user.uid;
+      void syncRegisteredAccountOnSignIn({
+        uid: user.uid,
+        fullName: user.displayName || user.email.split('@')[0] || 'Customer',
+        email: user.email,
+      });
+    }
+
+    if (activeRoute !== 'admin' && identifiedVisitorUidRef.current !== user.uid) {
+      const visitorId = getOrCreateVisitorId();
+      if (visitorId) {
+        identifiedVisitorUidRef.current = user.uid;
+        void authFetch('/api/analytics/identify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ visitorId, page: window.location.pathname || '/' }),
+        }).catch(() => {
+          identifiedVisitorUidRef.current = null;
+        });
+      }
     }
 
     let cancelled = false;
@@ -283,6 +377,10 @@ function MainApp() {
     } else if (route === 'influencers') {
       setTimeout(() => {
         document.getElementById('featured-influencer')?.scrollIntoView({ behavior: 'smooth' });
+      }, 60);
+    } else if (route === 'badges') {
+      setTimeout(() => {
+        document.getElementById('badges-achievements')?.scrollIntoView({ behavior: 'smooth' });
       }, 60);
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -654,7 +752,8 @@ function MainApp() {
         {(activeRoute === 'home' ||
           activeRoute === 'services' ||
           activeRoute === 'about' ||
-          activeRoute === 'influencers') && (
+          activeRoute === 'influencers' ||
+          activeRoute === 'badges') && (
           <StorefrontView
             products={products}
             categories={categories}
@@ -764,6 +863,13 @@ function MainApp() {
               className="hover:text-[#F43F78]"
             >
               Influencer Clients
+            </button>
+            <button
+              type="button"
+              onClick={() => handleNavigate('badges')}
+              className="hover:text-[#F43F78]"
+            >
+              Badges &amp; Achievements
             </button>
             <button
               type="button"

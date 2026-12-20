@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   setDoc,
@@ -280,6 +281,39 @@ export async function syncCustomerProfile(params: {
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${params.uid}`);
+  }
+}
+
+export async function syncRegisteredAccountOnSignIn(params: {
+  uid: string;
+  fullName: string;
+  email: string;
+}): Promise<void> {
+  const uid = String(params.uid || '').trim();
+  const email = String(params.email || '').trim().slice(0, 160);
+  if (!uid || !email) return;
+
+  const ref = doc(db, 'users', uid);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      return;
+    }
+    const cleanName =
+      String(params.fullName || '').trim().slice(0, 120) ||
+      email.split('@')[0]?.slice(0, 120) ||
+      'Customer';
+    await setDoc(ref, {
+      uid,
+      fullName: cleanName,
+      email,
+      phone: '',
+      address: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn('Unable to sync registered account on sign-in:', err);
   }
 }
 
@@ -1465,6 +1499,20 @@ export async function fetchAllCustomersAdmin(): Promise<CustomerProfile[]> {
   }
 }
 
+export async function fetchRegisteredUsersCountAdmin(): Promise<number> {
+  try {
+    const countSnap = await getCountFromServer(collection(db, 'users'));
+    return countSnap.data().count;
+  } catch (err) {
+    try {
+      const snap = await getDocs(collection(db, 'users'));
+      return snap.size;
+    } catch {
+      handleFirestoreError(err, OperationType.LIST, 'users');
+    }
+  }
+}
+
 export async function saveBusinessSettingsAdmin(settings: BusinessSettings): Promise<void> {
   try {
     await setDoc(doc(db, 'business_settings', 'public'), {
@@ -2300,15 +2348,17 @@ function timingSafeHexEqual(a: string, b: string): boolean {
 export async function getAdminPasscodeStatusFirestore(): Promise<{
   enabled: boolean;
   configured: boolean;
+  version: string;
 }> {
   try {
     const snap = await getDoc(doc(db, 'admin_security', 'passcode'));
-    if (!snap.exists()) return { enabled: false, configured: false };
+    if (!snap.exists()) return { enabled: false, configured: false, version: '' };
     const data = snap.data() as { enabled?: boolean; passcodeHash?: string; salt?: string };
     const configured = Boolean(data.passcodeHash && data.salt);
-    return { enabled: Boolean(data.enabled && configured), configured };
+    const version = data.salt ? String(data.salt).slice(0, 12) : configured ? 'v1' : '';
+    return { enabled: Boolean(data.enabled && configured), configured, version };
   } catch {
-    return { enabled: false, configured: false };
+    return { enabled: false, configured: false, version: '' };
   }
 }
 
@@ -2330,7 +2380,7 @@ export async function verifyAdminPasscodeFirestore(passcode: string): Promise<bo
 export async function setAdminPasscodeOwnerFirestore(
   newPasscode: string,
   ownerEmail: string,
-): Promise<void> {
+): Promise<string> {
   const clean = String(newPasscode || '').trim();
   if (clean.length < 4 || clean.length > 64) {
     throw new Error('Passcode must be between 4 and 64 characters.');
@@ -2347,6 +2397,7 @@ export async function setAdminPasscodeOwnerFirestore(
       updatedBy: ownerEmail.trim().slice(0, 160),
       updatedAt: serverTimestamp(),
     });
+    return salt.slice(0, 12);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'admin_security/passcode');
   }

@@ -1,0 +1,24 @@
+{
+  "totalPageViews": 3,
+  "uniqueVisitors": {
+    "vis_cba49d72-4d97-49f9-8f4a-1b585f94b2c8": {
+      "firstSeenAt": "2026-12-20T15:08:12.734Z",
+      "lastSeenAt": "2026-12-20T15:08:12.734Z",
+      "visits": 1
+    },
+    "vis_fbb60463-5d66-4240-b62f-748fe5c25214": {
+      "firstSeenAt": "2026-12-20T15:08:35.713Z",
+      "lastSeenAt": "2026-12-20T15:08:35.713Z",
+      "visits": 1
+    },
+    "vis_3eef383c-5a64-4986-9380-0d03b1f4111f": {
+      "firstSeenAt": "2026-12-20T15:08:42.858Z",
+      "lastSeenAt": "2026-12-20T15:08:42.858Z",
+      "visits": 1
+    }
+  },
+  "dailyViews": {
+    "2026-12-20": 3
+  },
+  "lastVisitAt": "2026-12-20T15:08:42.858Z"
+}

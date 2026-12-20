@@ -26,7 +26,9 @@ import { BUSINESS_LOGO_URL, PHOTO_SIZE_GUIDE, PRICELIST_PDF_URL } from '../data/
 import { markFbPageOpened } from '../lib/fbFollowTracker';
 import { formatPhp } from '../lib/firestoreStore';
 import { AboutUsSection } from './AboutUsSection';
+import { BadgesAchievementsSection } from './BadgesAchievementsSection';
 import { InfluencerSpotlightSection } from './InfluencerSpotlightSection';
+import { OfficialSealTrigger } from './OfficialVerifiedSeal';
 import { OwnerPortrait } from './OwnerPortrait';
 import { SeasonalEffects } from './SeasonalEffects';
 import type {
@@ -218,6 +220,7 @@ export function StorefrontView({
                     |
                   </span>
                 </span>
+                <OfficialSealTrigger settings={settings} variant="inline" isDark={isNewYear} />
               </div>
 
               <h1
@@ -807,6 +810,9 @@ export function StorefrontView({
       {/* 5B. First Ever Influencer / Vlogger Client Spotlight */}
       <InfluencerSpotlightSection settings={settings} onExploreServices={scrollToServices} />
 
+      {/* 5C. Badges & Achievements */}
+      <BadgesAchievementsSection settings={settings} />
+
       {/* 6. Customer Testimonials */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
         <div className="mb-8">
@@ -851,9 +857,12 @@ export function StorefrontView({
             <p className="text-sm text-[#89818A] leading-relaxed">
               Need custom layout assistance or bulk quotations? Reach our print studio directly or place your order online for pickup or delivery.
             </p>
-            <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white text-xs font-medium text-[#29232A] shadow-xs">
-              <ShieldCheck className="w-4 h-4 text-[#F43F78]" />
-              <span>Store Pickup, COD, GCash &amp; MariBank Accepted</span>
+            <div className="pt-1 space-y-2.5">
+              <OfficialSealTrigger settings={settings} variant="card" />
+              <p className="flex items-center gap-1.5 text-xs text-[#89818A]">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#F43F78] shrink-0" />
+                <span>Store Pickup, COD, GCash &amp; MariBank Accepted</span>
+              </p>
             </div>
           </div>
 

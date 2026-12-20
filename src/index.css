@@ -661,3 +661,36 @@
     opacity: 0;
   }
 }
+
+/* ============================================================
+   Official Verified Seal Metallic Shine Sweep
+   ============================================================ */
+@keyframes sealShineSweep {
+  0%, 14% {
+    transform: translateX(-230px) rotate(24deg);
+    opacity: 0;
+  }
+  22% {
+    opacity: 0.95;
+  }
+  48% {
+    opacity: 0.95;
+  }
+  58%, 100% {
+    transform: translateX(250px) rotate(24deg);
+    opacity: 0;
+  }
+}
+
+.official-seal-shine {
+  animation: sealShineSweep 4.2s cubic-bezier(0.36, 0, 0.24, 1) infinite;
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .official-seal-shine {
+    animation: none;
+    opacity: 0;
+  }
+}

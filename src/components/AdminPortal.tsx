@@ -5,6 +5,7 @@ import {
   Bell,
   Boxes,
   Calendar,
+  Camera,
   CheckCircle2,
   Copy,
   CreditCard,
@@ -68,6 +69,7 @@ import {
   fetchProducts,
   fetchPromosAdminFirestore,
   fetchProofHistory,
+  fetchRegisteredUsersCountAdmin,
   fetchRestrictedUsersAdmin,
   fetchStaffAccountsAdmin,
   formatFirestoreDate,
@@ -102,6 +104,7 @@ import {
 import { ProductionQueueTab } from './ProductionQueueTab';
 import { InventoryTab } from './InventoryTab';
 import { StaffManagementTab } from './StaffManagementTab';
+import { FeaturedClientsTab } from './FeaturedClientsTab';
 import { AdminMaintenanceCard } from './AdminMaintenanceCard';
 import { AdminOwnerAccessoryCard } from './AdminOwnerAccessoryCard';
 import { BUSINESS_LOGO_URL, PHOTO_SIZE_GUIDE } from '../data/seedCatalog';
@@ -136,6 +139,7 @@ type AdminTab =
   | 'orders'
   | 'queue'
   | 'products'
+  | 'featured-clients'
   | 'studio-rates'
   | 'payments'
   | 'promotions'
@@ -146,6 +150,45 @@ type AdminTab =
   | 'staff';
 
 const LAST_SEEN_ORDER_TS_KEY = 'jms_admin_last_seen_order_ts';
+const ADMIN_PASSCODE_UNLOCK_KEY_PREFIX = 'jms_admin_passcode_verified_v1_';
+
+function hasSavedPasscodeVerification(
+  uid: string,
+  source: 'env' | 'firestore',
+  version: string,
+): boolean {
+  try {
+    const raw = localStorage.getItem(`${ADMIN_PASSCODE_UNLOCK_KEY_PREFIX}${uid}`);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { source?: string; version?: string };
+    return parsed.source === source && parsed.version === version;
+  } catch {
+    return false;
+  }
+}
+
+function savePasscodeVerification(
+  uid: string,
+  source: 'env' | 'firestore',
+  version: string,
+): void {
+  try {
+    localStorage.setItem(
+      `${ADMIN_PASSCODE_UNLOCK_KEY_PREFIX}${uid}`,
+      JSON.stringify({ source, version, verifiedAt: Date.now() }),
+    );
+  } catch {
+    // ignore storage quota/privacy errors
+  }
+}
+
+function clearPasscodeVerification(uid: string): void {
+  try {
+    localStorage.removeItem(`${ADMIN_PASSCODE_UNLOCK_KEY_PREFIX}${uid}`);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function playNewOrderChime() {
   try {
@@ -228,6 +271,7 @@ export function AdminPortal({
   const [passcodeSource, setPasscodeSource] = useState<'none' | 'env' | 'firestore'>('none');
   const [envPasscodeActive, setEnvPasscodeActive] = useState(false);
   const [firestorePasscodeEnabled, setFirestorePasscodeEnabled] = useState(false);
+  const [passcodeVersion, setPasscodeVersion] = useState('');
   const [passcodeInput, setPasscodeInput] = useState('');
   const [verifyingPasscode, setVerifyingPasscode] = useState(false);
   const [passcodeFailCount, setPasscodeFailCount] = useState(0);
@@ -259,6 +303,36 @@ export function AdminPortal({
 
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
   const [staffAccounts, setStaffAccounts] = useState<StaffAccount[]>([]);
+  const [siteAnalytics, setSiteAnalytics] = useState<{
+    totalPageViews: number;
+    uniqueVisitors: number;
+    todayViews: number;
+    lastVisitAt: string | null;
+    signedInVisitorsCount: number;
+    signedInVisitors: {
+      uid: string;
+      name: string;
+      email: string;
+      lastSeenAt: string;
+      visits: number;
+      lastDevice: string;
+      lastPage: string;
+    }[];
+    recentVisits: {
+      id: string;
+      visitorLabel: string;
+      visitedAt: string;
+      device: string;
+      page: string;
+      visitsCount: number;
+      isSignedIn: boolean;
+      userUid?: string;
+      userName?: string;
+      userEmail?: string;
+    }[];
+  } | null>(null);
+  const [visitorLogFilter, setVisitorLogFilter] = useState<'ALL' | 'SIGNED_IN' | 'GUEST'>('ALL');
+  const [registeredUsersCount, setRegisteredUsersCount] = useState<number>(0);
 
   const [orderSearch, setOrderSearch] = useState('');
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('ALL');
@@ -398,15 +472,20 @@ export function AdminPortal({
           setFirestorePasscodeEnabled(fsStatus.enabled);
 
           if (isServerEnvConfigured) {
+            const ver = 'env_v1';
             setPasscodeSource('env');
+            setPasscodeVersion(ver);
             setPasscodeRequired(true);
-            setPasscodeVerified(false);
+            setPasscodeVerified(hasSavedPasscodeVerification(user.uid, 'env', ver));
           } else if (fsStatus.enabled) {
+            const ver = fsStatus.version || 'v1';
             setPasscodeSource('firestore');
+            setPasscodeVersion(ver);
             setPasscodeRequired(true);
-            setPasscodeVerified(false);
+            setPasscodeVerified(hasSavedPasscodeVerification(user.uid, 'firestore', ver));
           } else {
             setPasscodeSource('none');
+            setPasscodeVersion('');
             setPasscodeRequired(false);
             setPasscodeVerified(true);
           }
@@ -488,6 +567,9 @@ export function AdminPortal({
     }
   }, []);
 
+  const isRealAdmin =
+    adminAccess?.role === 'OWNER' || adminAccess?.role === 'ADMIN';
+
   const loadAdminData = useCallback(async () => {
     if (!user || !isAdmin || (passcodeRequired && !passcodeVerified)) return;
     setLoadingData(true);
@@ -509,6 +591,69 @@ export function AdminPortal({
       setCustomers(custList);
       setInventoryItems(invList);
       setStaffAccounts(staffList);
+
+      if (isRealAdmin) {
+        try {
+          const [usersTotal, analyticsResp] = await Promise.all([
+            fetchRegisteredUsersCountAdmin().catch(() => custList.length),
+            authFetch('/api/admin/analytics').catch(() => null),
+          ]);
+          setRegisteredUsersCount(usersTotal);
+          if (analyticsResp && analyticsResp.ok) {
+            const ct = analyticsResp.headers.get('content-type') || '';
+            if (ct.includes('application/json')) {
+              const analyticsJson = await parseJsonResponse<{
+                totalPageViews?: number;
+                uniqueVisitors?: number;
+                todayViews?: number;
+                lastVisitAt?: string | null;
+                signedInVisitorsCount?: number;
+                signedInVisitors?: {
+                  uid: string;
+                  name: string;
+                  email: string;
+                  lastSeenAt: string;
+                  visits: number;
+                  lastDevice: string;
+                  lastPage: string;
+                }[];
+                recentVisits?: {
+                  id: string;
+                  visitorLabel: string;
+                  visitedAt: string;
+                  device: string;
+                  page: string;
+                  visitsCount: number;
+                  isSignedIn: boolean;
+                  userUid?: string;
+                  userName?: string;
+                  userEmail?: string;
+                }[];
+              }>(analyticsResp, 'Unable to load site analytics.');
+              if (analyticsJson) {
+                setSiteAnalytics({
+                  totalPageViews: Number(analyticsJson.totalPageViews || 0),
+                  uniqueVisitors: Number(analyticsJson.uniqueVisitors || 0),
+                  todayViews: Number(analyticsJson.todayViews || 0),
+                  lastVisitAt: analyticsJson.lastVisitAt || null,
+                  signedInVisitorsCount: Number(analyticsJson.signedInVisitorsCount || 0),
+                  signedInVisitors: Array.isArray(analyticsJson.signedInVisitors)
+                    ? analyticsJson.signedInVisitors
+                    : [],
+                  recentVisits: Array.isArray(analyticsJson.recentVisits)
+                    ? analyticsJson.recentVisits
+                    : [],
+                });
+              }
+            }
+          }
+        } catch {
+          setRegisteredUsersCount(custList.length);
+        }
+      } else {
+        setSiteAnalytics(null);
+        setRegisteredUsersCount(0);
+      }
 
       try {
         const ledgerResp = await authFetch('/api/admin/paymongo-ledger');
@@ -545,7 +690,7 @@ export function AdminPortal({
     } finally {
       setLoadingData(false);
     }
-  }, [user, isAdmin, passcodeRequired, passcodeVerified]);
+  }, [user, isAdmin, isRealAdmin, passcodeRequired, passcodeVerified]);
 
   useEffect(() => {
     loadAdminData();
@@ -645,6 +790,9 @@ export function AdminPortal({
         if (!resp.ok) {
           throw new Error(json?.error || 'Invalid admin portal passcode');
         }
+        if (user?.uid) {
+          savePasscodeVerification(user.uid, 'env', passcodeVersion || 'env_v1');
+        }
         setPasscodeVerified(true);
         setPasscodeInput('');
       } catch (err) {
@@ -679,6 +827,9 @@ export function AdminPortal({
         }
         setPasscodeFailCount(0);
         setPasscodeLockedUntil(0);
+        if (user?.uid) {
+          savePasscodeVerification(user.uid, 'firestore', passcodeVersion || 'v1');
+        }
         setPasscodeVerified(true);
         setPasscodeInput('');
       } catch (err) {
@@ -705,18 +856,20 @@ export function AdminPortal({
     }
     setSavingPasscode(true);
     try {
-      await setAdminPasscodeOwnerFirestore(clean, user.email || 'owner');
+      const newVersion = await setAdminPasscodeOwnerFirestore(clean, user.email || 'owner');
       setNewPasscodeInput('');
       setFirestorePasscodeEnabled(true);
       if (!envPasscodeActive) {
         setPasscodeSource('firestore');
+        setPasscodeVersion(newVersion || 'v1');
         setPasscodeRequired(true);
+        savePasscodeVerification(user.uid, 'firestore', newVersion || 'v1');
         setPasscodeVerified(true);
       }
       setPasscodeStatusMsg(
         envPasscodeActive
           ? 'Saved securely. Note: the server ADMIN_PORTAL_PASSCODE secret currently takes precedence.'
-          : 'Shared admin passcode updated. It now applies to the owner and every active added admin/staff account.',
+          : 'Shared admin passcode updated. Other admins/staff will be asked to enter the new passcode once.',
       );
     } catch (err) {
       setPasscodeStatusErr(err instanceof Error ? err.message : 'Unable to save passcode.');
@@ -734,8 +887,12 @@ export function AdminPortal({
       await disableAdminPasscodeOwnerFirestore();
       setFirestorePasscodeEnabled(false);
       setNewPasscodeInput('');
+      if (user?.uid) {
+        clearPasscodeVerification(user.uid);
+      }
       if (!envPasscodeActive) {
         setPasscodeSource('none');
+        setPasscodeVersion('');
         setPasscodeRequired(false);
         setPasscodeVerified(true);
       }
@@ -1607,7 +1764,7 @@ export function AdminPortal({
           ) : (
             <form onSubmit={handlePasscodeSubmit} className="space-y-4">
               <p className="text-sm text-[#89818A]">
-                Signed in as <strong className="text-[#29232A]">{user.email}</strong>. Enter the shared admin passcode to unlock the dashboard (open to the owner and any active admin or staff account added in Staff Management).
+                Signed in as <strong className="text-[#29232A]">{user.email}</strong>. Enter the shared admin passcode once on this device to unlock the dashboard.
               </p>
               <input
                 type="password"
@@ -1671,6 +1828,7 @@ export function AdminPortal({
     { id: 'payments', label: 'Payment & Delivery', icon: CreditCard },
     { id: 'promotions', label: 'Promotions', icon: Gift },
     { id: 'products', label: 'Products & Services', icon: Package },
+    { id: 'featured-clients', label: 'Featured Clients', icon: Camera },
     { id: 'customers', label: 'Customers', icon: Users },
     { id: 'reports', label: 'Sales Reports', icon: BarChart3 },
     { id: 'staff', label: 'Employee Accounts', icon: UserCog },
@@ -2075,6 +2233,67 @@ export function AdminPortal({
                 </div>
               ))}
             </div>
+
+            {isRealAdmin && (
+              <div className="pink-card rounded-[24px] p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Eye className="w-4 h-4 text-[#F43F78]" />
+                    <h2 className="text-sm font-semibold text-[#29232A]">
+                      Live Storefront Audience &amp; Registered Users
+                    </h2>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FCE4EC] text-[#F43F78] text-[10px] font-bold uppercase tracking-wider">
+                      <Lock className="w-3 h-3" />
+                      Admin Only
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('customers')}
+                      className="text-xs font-medium text-[#F43F78] hover:underline"
+                    >
+                      View Visitor Log →
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] p-4">
+                    <p className="text-[11px] font-medium text-[#89818A]">Total Users Viewed Site</p>
+                    <p className="text-2xl font-semibold font-mono tabular-nums text-[#29232A] mt-1">
+                      {(siteAnalytics?.totalPageViews ?? 0).toLocaleString()}
+                    </p>
+                    <p className="text-[11px] text-[#89818A] mt-1">
+                      {(siteAnalytics?.todayViews ?? 0).toLocaleString()} views today
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] p-4">
+                    <p className="text-[11px] font-medium text-[#89818A]">Unique Visitors</p>
+                    <p className="text-2xl font-semibold font-mono tabular-nums text-[#29232A] mt-1">
+                      {(siteAnalytics?.uniqueVisitors ?? 0).toLocaleString()}
+                    </p>
+                    <p className="text-[11px] text-[#89818A] mt-1">
+                      {(siteAnalytics?.signedInVisitorsCount ?? 0).toLocaleString()} signed-in ·{' '}
+                      {Math.max(
+                        0,
+                        (siteAnalytics?.uniqueVisitors ?? 0) -
+                          (siteAnalytics?.signedInVisitorsCount ?? 0),
+                      ).toLocaleString()}{' '}
+                      guest(s)
+                    </p>
+                  </div>
+                  <div className="rounded-2xl border border-[#FCE4EC] bg-[#FFF9FC] p-4">
+                    <p className="text-[11px] font-medium text-[#89818A]">Total Registered Users</p>
+                    <p className="text-2xl font-semibold font-mono tabular-nums text-[#F43F78] mt-1">
+                      {(registeredUsersCount || customers.length).toLocaleString()}
+                    </p>
+                    <p className="text-[11px] text-[#89818A] mt-1">
+                      Verified Google accounts synced
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="pink-card rounded-[24px] overflow-hidden">
               <div className="px-6 py-4 border-b border-[#FCE4EC] flex items-center justify-between">
@@ -3003,6 +3222,14 @@ export function AdminPortal({
               </div>
             </div>
           </div>
+        )}
+
+        {/* 3A. FEATURED CLIENTS UPLOAD MANAGER TAB */}
+        {activeTab === 'featured-clients' && (
+          <FeaturedClientsTab
+            onActionMsg={setActionMsg}
+            onActionError={setActionError}
+          />
         )}
 
         {/* 3B. OFFICIAL STUDIO RATES EDITOR TAB */}
@@ -4690,9 +4917,27 @@ export function AdminPortal({
         {/* 5. CUSTOMERS TAB */}
         {activeTab === 'customers' && (
           <div className="space-y-4">
-            <h2 className="text-lg font-semibold text-[#29232A]">
-              Registered Customers ({customers.length})
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-lg font-semibold text-[#29232A]">
+                Registered Users ({(isRealAdmin ? registeredUsersCount || customers.length : customers.length).toLocaleString()})
+              </h2>
+              {isRealAdmin && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-[#FCE4EC] text-[#29232A] font-medium">
+                    <Eye className="w-3.5 h-3.5 text-[#F43F78]" />
+                    <span>
+                      {(siteAnalytics?.totalPageViews ?? 0).toLocaleString()} site views
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-[#FCE4EC] text-[#29232A] font-medium">
+                    <Users className="w-3.5 h-3.5 text-[#F43F78]" />
+                    <span>
+                      {(siteAnalytics?.uniqueVisitors ?? 0).toLocaleString()} unique visitors
+                    </span>
+                  </span>
+                </div>
+              )}
+            </div>
             <div className="pink-card rounded-[24px] overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
@@ -4702,6 +4947,9 @@ export function AdminPortal({
                       <th className="px-4 py-3 font-semibold">Email</th>
                       <th className="px-4 py-3 font-semibold">Phone</th>
                       <th className="px-4 py-3 font-semibold">FB Follow</th>
+                      {isRealAdmin && (
+                        <th className="px-4 py-3 font-semibold">Last Visit</th>
+                      )}
                       <th className="px-4 py-3 font-semibold text-right">Orders</th>
                       <th className="px-4 py-3 font-semibold text-right">Lifetime Spend</th>
                       <th className="px-4 py-3 font-semibold text-right">History</th>
@@ -4713,6 +4961,9 @@ export function AdminPortal({
                       const spend = custOrders
                         .filter((o) => o.orderStatus !== 'CANCELLED')
                         .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+                      const visitInfo = isRealAdmin
+                        ? siteAnalytics?.signedInVisitors.find((v) => v.uid === cust.uid)
+                        : undefined;
                       return (
                         <tr key={cust.id} className="hover:bg-[#FCE4EC]/20">
                           <td className="px-4 py-3 font-semibold text-[#29232A]">
@@ -4730,6 +4981,23 @@ export function AdminPortal({
                               <span className="text-[11px] text-[#89818A]">Not yet</span>
                             )}
                           </td>
+                          {isRealAdmin && (
+                            <td className="px-4 py-3 text-[#89818A] whitespace-nowrap">
+                              {visitInfo ? (
+                                <div>
+                                  <p className="text-[#29232A] font-medium">
+                                    {formatFirestoreDate(visitInfo.lastSeenAt)}
+                                  </p>
+                                  <p className="text-[10px] text-[#89818A]">
+                                    {visitInfo.lastDevice} · {visitInfo.visits}{' '}
+                                    {visitInfo.visits === 1 ? 'visit' : 'visits'}
+                                  </p>
+                                </div>
+                              ) : (
+                                <span className="text-[11px]">—</span>
+                              )}
+                            </td>
+                          )}
                           <td className="px-4 py-3 text-right font-mono tabular-nums">
                             {custOrders.length}
                           </td>
@@ -4750,7 +5018,7 @@ export function AdminPortal({
                     })}
                     {customers.length === 0 && (
                       <tr>
-                        <td colSpan={7} className="px-4 py-10 text-center text-[#89818A]">
+                        <td colSpan={isRealAdmin ? 8 : 7} className="px-4 py-10 text-center text-[#89818A]">
                           No registered customers yet.
                         </td>
                       </tr>
@@ -4759,6 +5027,124 @@ export function AdminPortal({
                 </table>
               </div>
             </div>
+
+            {isRealAdmin && (
+              <div className="pink-card rounded-[24px] overflow-hidden">
+                <div className="px-5 py-4 border-b border-[#FCE4EC] flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Eye className="w-4 h-4 text-[#F43F78]" />
+                    <div>
+                      <h3 className="text-sm font-semibold text-[#29232A]">
+                        Recent Visitors Log
+                      </h3>
+                      <p className="text-[11px] text-[#89818A]">
+                        Signed-in accounts are linked automatically; guests stay anonymous with a masked ID.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'ALL', label: 'All Visits' },
+                        { id: 'SIGNED_IN', label: 'Signed-In Only' },
+                        { id: 'GUEST', label: 'Anonymous Guests' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setVisitorLogFilter(opt.id)}
+                        className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                          visitorLogFilter === opt.id
+                            ? 'bg-[#F43F78] text-white'
+                            : 'bg-[#FFF9FC] text-[#89818A] border border-[#FCE4EC] hover:text-[#29232A]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#FFF9FC] border-b border-[#FCE4EC] text-[#89818A] uppercase">
+                      <tr>
+                        <th className="px-4 py-3 font-semibold">Visitor</th>
+                        <th className="px-4 py-3 font-semibold">Type</th>
+                        <th className="px-4 py-3 font-semibold">Device</th>
+                        <th className="px-4 py-3 font-semibold">Page</th>
+                        <th className="px-4 py-3 font-semibold text-right">Visits</th>
+                        <th className="px-4 py-3 font-semibold">Time</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#FCE4EC]/70">
+                      {(siteAnalytics?.recentVisits || [])
+                        .filter((v) => {
+                          if (visitorLogFilter === 'SIGNED_IN') return v.isSignedIn;
+                          if (visitorLogFilter === 'GUEST') return !v.isSignedIn;
+                          return true;
+                        })
+                        .map((entry) => (
+                          <tr key={entry.id} className="hover:bg-[#FCE4EC]/20">
+                            <td className="px-4 py-3">
+                              {entry.isSignedIn ? (
+                                <div>
+                                  <p className="font-semibold text-[#29232A]">
+                                    {entry.userName || 'Signed-in User'}
+                                  </p>
+                                  <p className="text-[11px] text-[#89818A]">
+                                    {entry.userEmail || entry.visitorLabel}
+                                  </p>
+                                </div>
+                              ) : (
+                                <div>
+                                  <p className="font-medium text-[#29232A]">Anonymous Guest</p>
+                                  <p className="text-[11px] font-mono text-[#89818A]">
+                                    {entry.visitorLabel}
+                                  </p>
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3">
+                              {entry.isSignedIn ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                  <UserCheck className="w-3 h-3" />
+                                  Signed In
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FCE4EC]/60 text-[#89818A] text-[10px] font-bold">
+                                  Guest
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-[#89818A]">{entry.device}</td>
+                            <td className="px-4 py-3 font-mono text-[11px] text-[#89818A]">
+                              {entry.page}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono tabular-nums text-[#29232A]">
+                              {entry.visitsCount}
+                            </td>
+                            <td className="px-4 py-3 text-[#89818A] whitespace-nowrap">
+                              {formatFirestoreDate(entry.visitedAt)}
+                            </td>
+                          </tr>
+                        ))}
+                      {(siteAnalytics?.recentVisits || []).filter((v) => {
+                        if (visitorLogFilter === 'SIGNED_IN') return v.isSignedIn;
+                        if (visitorLogFilter === 'GUEST') return !v.isSignedIn;
+                        return true;
+                      }).length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="px-4 py-8 text-center text-[#89818A]">
+                            No matching visits recorded yet.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
             {selectedCustomer && (
               <div className="pink-card rounded-[24px] p-5 space-y-3">

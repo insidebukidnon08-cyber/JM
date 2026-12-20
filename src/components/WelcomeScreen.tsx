@@ -14,6 +14,7 @@ import {
   readFbFollowState,
   type FbFollowState,
 } from '../lib/fbFollowTracker';
+import { OfficialSealEmblem, OfficialSealTrigger } from './OfficialVerifiedSeal';
 import type { BusinessSettings, SeasonalTheme } from '../types';
 
 interface WelcomeScreenProps {
@@ -131,6 +132,9 @@ export function WelcomeScreen({
               className="w-full h-full rounded-full object-cover"
             />
           </div>
+          <div className="absolute -bottom-3 -right-5 sm:-right-7 z-20">
+            <OfficialSealEmblem size={64} />
+          </div>
         </div>
 
         {/* Welcome Greeting */}
@@ -158,6 +162,9 @@ export function WelcomeScreen({
             {settings.tagline ||
               'Precision Layout, High-Resolution Print & Same-Day Finishing. Upload your designs, track live proofs, and order seamlessly online.'}
           </p>
+          <div className="pt-1 flex justify-center">
+            <OfficialSealTrigger settings={settings} variant="badge" isDark={isNewYear} />
+          </div>
         </div>
 
         {/* Primary CTA: Home Joining */}
