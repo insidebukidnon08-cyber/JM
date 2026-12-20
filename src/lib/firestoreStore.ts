@@ -2157,14 +2157,7 @@ export async function validatePromoCodeFirestore(params: {
   if (promo.requiresFbFollow && !params.fbFollowConfirmed) {
     return {
       valid: false,
-      error: "Please confirm that you are following JM's Layout and Printing Services on Facebook.",
-    };
-  }
-  if (promo.requiresFbFollow && !String(params.fbProofUrl || '').trim()) {
-    return {
-      valid: false,
-      error:
-        "Please upload a screenshot proving that you follow JM's Layout and Printing Services on Facebook before claiming the promo discount.",
+      error: "Please visit and follow JM's Layout and Printing Services on Facebook before claiming the promo discount.",
     };
   }
   if (params.subtotal < promo.minOrderAmount) {

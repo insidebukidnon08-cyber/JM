@@ -508,7 +508,7 @@ export function StorefrontView({
                   2
                 </span>
                 <p>
-                  Take a <strong>screenshot</strong> proving you follow our Facebook Page and copy the exclusive <strong>Promo Code</strong> from our Page <strong>BIO</strong>.
+                  Tap <strong>Follow</strong> on our Facebook Page and copy the exclusive <strong>Promo Code</strong> from our Page <strong>BIO</strong>.
                 </p>
               </div>
               <div className="flex items-start gap-2.5">
@@ -516,7 +516,7 @@ export function StorefrontView({
                   3
                 </span>
                 <p>
-                  Upload your <strong>follow proof screenshot</strong> &amp; enter the code at <strong>Checkout</strong> to deduct ₱{Number(promoBanner?.discountAmount ?? 20).toFixed(2)} (or get ₱1–₱19 orders <strong>FREE</strong> on products!). Users who do not follow may be restricted or banned from the site.
+                  Enter the promo code at <strong>Checkout</strong> to deduct ₱{Number(promoBanner?.discountAmount ?? 20).toFixed(2)} (or get ₱1–₱19 orders <strong>FREE</strong> on products!).
                 </p>
               </div>
             </div>

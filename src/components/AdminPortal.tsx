@@ -102,7 +102,6 @@ import {
 import { ProductionQueueTab } from './ProductionQueueTab';
 import { InventoryTab } from './InventoryTab';
 import { StaffManagementTab } from './StaffManagementTab';
-import { AdminMusicSettingsCard } from './AdminMusicSettingsCard';
 import { AdminMaintenanceCard } from './AdminMaintenanceCard';
 import { AdminOwnerAccessoryCard } from './AdminOwnerAccessoryCard';
 import { BUSINESS_LOGO_URL, PHOTO_SIZE_GUIDE } from '../data/seedCatalog';
@@ -1463,22 +1462,6 @@ export function AdminPortal({
       setActionMsg(`Storefront theme switched to ${meta?.label || nextTheme} live for all visitors.`);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to update storefront theme.');
-    } finally {
-      setSavingSettings(false);
-    }
-  };
-
-  const handleSaveMusicSettings = async (nextSettings: BusinessSettings) => {
-    setSavingSettings(true);
-    setActionError('');
-    try {
-      await saveExperienceSettingsAdmin(nextSettings);
-      onSettingsUpdated(nextSettings);
-      setActionMsg('Seasonal background music settings saved live for all visitors.');
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to save music settings.';
-      setActionError(message);
-      throw err;
     } finally {
       setSavingSettings(false);
     }
@@ -4078,7 +4061,7 @@ export function AdminPortal({
                     Customers Using Promo Codes ({promoRedemptions.length})
                   </h3>
                   <p className="text-xs text-[#89818A]">
-                    Inspect each customer&apos;s uploaded Facebook follow screenshot proof, verify follow status, or ban accounts that did not follow.
+                    Review customer promo redemptions and Facebook follow confirmations.
                   </p>
                 </div>
               </div>
@@ -4958,15 +4941,6 @@ export function AdminPortal({
               onChangeForm={setSettingsForm}
               onSaveSettings={handleSaveMaintenanceSettings}
               saving={savingSettings}
-            />
-
-            {/* Seasonal Background Music Editor (Christmas, New Year & Holiday) */}
-            <AdminMusicSettingsCard
-              settingsForm={settingsForm}
-              onChangeForm={setSettingsForm}
-              onSaveMusic={handleSaveMusicSettings}
-              saving={savingSettings}
-              isOwner={Boolean(adminAccess?.isOwner)}
             />
 
             {/* Aesthetic Pink Storefront Maintenance Mode Editor */}

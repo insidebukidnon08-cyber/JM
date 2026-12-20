@@ -61,7 +61,7 @@ export function RestrictedAccountScreen({
         </div>
 
         <p className="text-xs text-[#89818A] leading-relaxed">
-          If you have already followed our official Facebook Page and would like to send your follow screenshot for review and unblocking, please message us directly.
+          If you have already followed our official Facebook Page and would like us to review and unblock your account, please message us directly.
         </p>
 
         <div className="space-y-2.5">

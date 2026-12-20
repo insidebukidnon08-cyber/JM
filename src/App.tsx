@@ -29,7 +29,6 @@ import { CheckoutModal } from './components/CheckoutModal';
 import { OrderTrackingView } from './components/OrderTrackingView';
 import { AdminPortal } from './components/AdminPortal';
 import { SeasonalEffects } from './components/SeasonalEffects';
-import { SeasonalMusicPlayer } from './components/SeasonalMusicPlayer';
 import { MaintenanceScreen } from './components/MaintenanceScreen';
 import { RestrictedAccountScreen } from './components/RestrictedAccountScreen';
 import { WelcomeScreen } from './components/WelcomeScreen';
@@ -783,11 +782,6 @@ function MainApp() {
           </div>
         </div>
       </footer>
-      )}
-
-      {/* Floating Seasonal Background Music Player */}
-      {activeRoute !== 'admin' && (
-        <SeasonalMusicPlayer settings={settings} theme={activeTheme} />
       )}
 
       {/* Animated Cart / Favorite Notification Toast */}
