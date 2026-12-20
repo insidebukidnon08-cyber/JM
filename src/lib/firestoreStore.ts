@@ -17,9 +17,11 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
+  BUSINESS_LOGO_URL,
   DEFAULT_BUSINESS_SETTINGS,
   DEFAULT_CATEGORIES,
   DEFAULT_PRODUCTS,
+  LEGACY_BUSINESS_LOGO_URL,
 } from '../data/seedCatalog';
 import type {
   BusinessSettings,
@@ -112,6 +114,22 @@ export function toDateObj(val: unknown): Date | null {
   return null;
 }
 
+function mergeBusinessSettings(
+  pub: Partial<BusinessSettings>,
+  exp: Partial<BusinessSettings>,
+): BusinessSettings {
+  const merged: BusinessSettings = {
+    ...DEFAULT_BUSINESS_SETTINGS,
+    ...pub,
+    ...exp,
+  };
+  const cleanLogo = String(merged.logoUrl || '').trim();
+  if (!cleanLogo || cleanLogo === LEGACY_BUSINESS_LOGO_URL) {
+    merged.logoUrl = BUSINESS_LOGO_URL;
+  }
+  return merged;
+}
+
 // Public Catalog Reads
 export async function fetchPublicSettings(): Promise<BusinessSettings> {
   try {
@@ -119,11 +137,10 @@ export async function fetchPublicSettings(): Promise<BusinessSettings> {
       getDoc(doc(db, 'business_settings', 'public')),
       getDoc(doc(db, 'business_settings', 'experience')).catch(() => null),
     ]);
-    return {
-      ...DEFAULT_BUSINESS_SETTINGS,
-      ...(pubSnap.exists() ? (pubSnap.data() as Partial<BusinessSettings>) : {}),
-      ...(expSnap && expSnap.exists() ? (expSnap.data() as Partial<BusinessSettings>) : {}),
-    };
+    return mergeBusinessSettings(
+      pubSnap.exists() ? (pubSnap.data() as Partial<BusinessSettings>) : {},
+      expSnap && expSnap.exists() ? (expSnap.data() as Partial<BusinessSettings>) : {},
+    );
   } catch (err) {
     console.warn('Using default business settings:', err);
     return DEFAULT_BUSINESS_SETTINGS;
@@ -136,11 +153,7 @@ export function subscribeToPublicSettings(
   let latestPublic: Partial<BusinessSettings> = {};
   let latestExperience: Partial<BusinessSettings> = {};
   const emit = () => {
-    onUpdate({
-      ...DEFAULT_BUSINESS_SETTINGS,
-      ...latestPublic,
-      ...latestExperience,
-    });
+    onUpdate(mergeBusinessSettings(latestPublic, latestExperience));
   };
 
   const unsubPublic = onSnapshot(
@@ -1375,7 +1388,10 @@ export async function saveBusinessSettingsAdmin(settings: BusinessSettings): Pro
     await setDoc(doc(db, 'business_settings', 'public'), {
       businessName: settings.businessName.trim(),
       tagline: (settings.tagline || '').trim(),
-      logoUrl: (settings.logoUrl || '').trim(),
+      logoUrl:
+        (settings.logoUrl || '').trim() === LEGACY_BUSINESS_LOGO_URL || !(settings.logoUrl || '').trim()
+          ? BUSINESS_LOGO_URL
+          : (settings.logoUrl || '').trim(),
       contactNumber: settings.contactNumber.trim(),
       email: (settings.email || '').trim(),
       facebookPage: (settings.facebookPage || '').trim(),

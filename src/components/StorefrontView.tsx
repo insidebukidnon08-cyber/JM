@@ -25,6 +25,7 @@ import {
 import { BUSINESS_LOGO_URL, PHOTO_SIZE_GUIDE, PRICELIST_PDF_URL } from '../data/seedCatalog';
 import { formatPhp } from '../lib/firestoreStore';
 import { AboutUsSection } from './AboutUsSection';
+import { InfluencerSpotlightSection } from './InfluencerSpotlightSection';
 import { OwnerPortrait } from './OwnerPortrait';
 import { SeasonalEffects } from './SeasonalEffects';
 import type {
@@ -791,6 +792,9 @@ export function StorefrontView({
 
       {/* 5. About Us & Founder's Story */}
       <AboutUsSection settings={settings} />
+
+      {/* 5B. First Ever Influencer / Vlogger Client Spotlight */}
+      <InfluencerSpotlightSection settings={settings} onExploreServices={scrollToServices} />
 
       {/* 6. Customer Testimonials */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">

@@ -1,7 +1,10 @@
 import type { BusinessSettings, Category, Product } from '../types';
 
-export const BUSINESS_LOGO_URL =
+export const LEGACY_BUSINESS_LOGO_URL =
   '/assets/aistudio/729812849_122101742055364861_2666078393818419797_n__3__1190c1d0.jpg';
+
+export const BUSINESS_LOGO_URL =
+  '/assets/aistudio/Gemini_Generated_Image_aa180e324f4a9c98_da6e2928.jpeg';
 
 export const HERO_BANNER_URL =
   '/src/assets/images/hero_print_studio_1797600052143.jpg';
