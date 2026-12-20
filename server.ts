@@ -4,8 +4,9 @@ import fs from 'fs';
 import path from 'path';
 import express from 'express';
 import multer from 'multer';
+import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
-import { requireAuth, requireAdmin, PRIMARY_ADMIN_EMAIL, type AuthRequest } from './src/middleware/auth.ts';
+import { requireAuth, requireAdmin, PRIMARY_ADMIN_EMAIL, isAdminEmail, type AuthRequest } from './src/middleware/auth.ts';
 
 const PORT = 3000;
 const ROOT_DIR = process.cwd();
@@ -13,9 +14,20 @@ const UPLOADS_DIR = path.resolve(ROOT_DIR, 'uploads');
 const DATA_DIR = path.resolve(ROOT_DIR, 'data');
 const LEDGER_FILE = path.resolve(DATA_DIR, 'paymongo-ledger.json');
 const PROMOS_FILE = path.resolve(DATA_DIR, 'promotions.json');
+const RESTRICTED_USERS_FILE = path.resolve(DATA_DIR, 'restricted-users.json');
+const VERIFIED_FOLLOWERS_FILE = path.resolve(DATA_DIR, 'verified-fb-followers.json');
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
 
 // Ephemeral fallback webhook secret for server-hosted sandbox checkout simulation
 const SANDBOX_WEBHOOK_SECRET =
@@ -212,6 +224,76 @@ function saveLedger(state: LedgerState): void {
 }
 
 const ledger: LedgerState = loadLedger();
+
+interface ServerRestrictedUser {
+  userId: string;
+  email?: string;
+  reason: string;
+  fbProofUrl?: string;
+  active: boolean;
+  updatedAt: string;
+}
+
+function loadRestrictedUsersStore(): Record<string, ServerRestrictedUser> {
+  try {
+    if (fs.existsSync(RESTRICTED_USERS_FILE)) {
+      const raw = fs.readFileSync(RESTRICTED_USERS_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Record<string, ServerRestrictedUser>;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    }
+  } catch (err) {
+    console.error('Failed to read restricted users store:', err);
+  }
+  return {};
+}
+
+function saveRestrictedUsersStore(store: Record<string, ServerRestrictedUser>): void {
+  try {
+    fs.writeFileSync(RESTRICTED_USERS_FILE, JSON.stringify(store, null, 2), 'utf8');
+  } catch (err) {
+    console.error('Failed to persist restricted users store:', err);
+  }
+}
+
+const restrictedUsersStore: Record<string, ServerRestrictedUser> = loadRestrictedUsersStore();
+
+interface ServerVerifiedFollower {
+  userId: string;
+  email?: string;
+  file: {
+    fileName: string;
+    storedName: string;
+    fileUrl: string;
+    mimeType: string;
+    fileSize: number;
+  };
+  detectedPageName?: string;
+  reason: string;
+  verifiedAt: string;
+}
+
+function loadVerifiedFollowersStore(): Record<string, ServerVerifiedFollower> {
+  try {
+    if (fs.existsSync(VERIFIED_FOLLOWERS_FILE)) {
+      const raw = fs.readFileSync(VERIFIED_FOLLOWERS_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Record<string, ServerVerifiedFollower>;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    }
+  } catch (err) {
+    console.error('Failed to read verified followers store:', err);
+  }
+  return {};
+}
+
+function saveVerifiedFollowersStore(store: Record<string, ServerVerifiedFollower>): void {
+  try {
+    fs.writeFileSync(VERIFIED_FOLLOWERS_FILE, JSON.stringify(store, null, 2), 'utf8');
+  } catch (err) {
+    console.error('Failed to persist verified followers store:', err);
+  }
+}
+
+const verifiedFollowersStore: Record<string, ServerVerifiedFollower> = loadVerifiedFollowersStore();
 
 function verifyPaymongoSignature(rawBody: Buffer, signatureHeader: string | undefined, secret: string): boolean {
   if (!signatureHeader || !secret) return false;
@@ -496,6 +578,341 @@ async function startServer() {
       mimeType: file.mimetype || (ext === '.pdf' ? 'application/pdf' : 'image/png'),
       fileSize: file.size,
     });
+  });
+
+  // Secure File Upload: Customer Facebook Follow Proof Screenshot
+  app.post('/api/uploads/fb-proof', requireAuth, uploadMiddleware.single('file'), (req: AuthRequest, res) => {
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'No Facebook follow proof screenshot uploaded.' });
+      return;
+    }
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (!IMAGE_ALLOWED_EXTS.has(ext)) {
+      res.status(400).json({
+        error: 'Unsupported screenshot format. Only JPG, PNG, and WEBP images are allowed.',
+      });
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      res.status(400).json({ error: 'Screenshot image must be 10MB or smaller.' });
+      return;
+    }
+
+    const storedName = `fbproof_${crypto.randomUUID()}${ext}`;
+    const targetPath = path.resolve(UPLOADS_DIR, storedName);
+    if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path' });
+      return;
+    }
+
+    fs.writeFileSync(targetPath, file.buffer);
+    res.json({
+      fileName: path.basename(file.originalname).slice(0, 180),
+      storedName,
+      fileUrl: `/api/uploads/${storedName}`,
+      mimeType: file.mimetype || 'image/png',
+      fileSize: file.size,
+    });
+  });
+
+  // Check current user's one-time Facebook follow verification / restriction status
+  app.get('/api/uploads/fb-follow-status', requireAuth, (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const isCallerAdmin = isAdminEmail(req.user?.email);
+
+    if (!isCallerAdmin && restrictedUsersStore[uid]?.active) {
+      res.json({
+        verified: false,
+        banned: true,
+        reason:
+          restrictedUsersStore[uid].reason ||
+          "Your account is restricted because your Facebook follow screenshot did not match JM's Layout and Printing Services.",
+      });
+      return;
+    }
+
+    const saved = verifiedFollowersStore[uid];
+    if (saved && saved.file?.fileUrl) {
+      res.json({
+        verified: true,
+        alreadyVerified: true,
+        banned: false,
+        isAdmin: isCallerAdmin,
+        file: saved.file,
+        detectedPageName: saved.detectedPageName,
+        reason: saved.reason,
+        verifiedAt: saved.verifiedAt,
+      });
+      return;
+    }
+
+    res.json({
+      verified: false,
+      alreadyVerified: false,
+      banned: false,
+      isAdmin: isCallerAdmin,
+    });
+  });
+
+  // Admin-only: Allow an admin to reset their own test verification state
+  app.post('/api/uploads/reset-fb-follow-test', requireAdmin, (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (verifiedFollowersStore[uid]) {
+      delete verifiedFollowersStore[uid];
+      saveVerifiedFollowersStore(verifiedFollowersStore);
+    }
+    res.json({ reset: true });
+  });
+
+  // Automatic AI Verification + Upload: Customer Facebook Follow Proof Screenshot (Once Only Per Verified User)
+  app.post(
+    '/api/uploads/verify-fb-follow',
+    requireAuth,
+    uploadMiddleware.single('file'),
+    async (req: AuthRequest, res) => {
+      const uid = req.user!.uid;
+      const isCallerAdmin = isAdminEmail(req.user?.email);
+
+      if (!isCallerAdmin && restrictedUsersStore[uid]?.active) {
+        res.status(403).json({
+          verified: false,
+          banned: true,
+          shouldBan: true,
+          reason:
+            restrictedUsersStore[uid].reason ||
+            "Your account is restricted because your Facebook follow screenshot did not match JM's Layout and Printing Services.",
+        });
+        return;
+      }
+
+      const existingVerified = verifiedFollowersStore[uid];
+      if (existingVerified && existingVerified.file?.fileUrl) {
+        res.json({
+          verified: true,
+          alreadyVerified: true,
+          banned: false,
+          shouldBan: false,
+          file: existingVerified.file,
+          analysis: {
+            isFacebookScreenshot: true,
+            matchesTargetPage: true,
+            showsFollowingStatus: true,
+            detectedPageName: existingVerified.detectedPageName || "JM's Layout and Printing Services",
+            observedFollowButtonText: 'Following',
+            approved: true,
+            reason: existingVerified.reason,
+          },
+          verifiedAt: existingVerified.verifiedAt,
+          reason:
+            'Your Facebook follow check was already verified once for this account. No need to upload another screenshot.',
+        });
+        return;
+      }
+
+      const file = req.file;
+      if (!file) {
+        res.status(400).json({ error: 'Please select a screenshot image to verify.' });
+        return;
+      }
+      const ext = path.extname(file.originalname).toLowerCase();
+      if (!IMAGE_ALLOWED_EXTS.has(ext)) {
+        res.status(400).json({
+          error: 'Unsupported screenshot format. Only JPG, PNG, and WEBP images are allowed.',
+        });
+        return;
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        res.status(400).json({ error: 'Screenshot image must be 10MB or smaller.' });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.status(503).json({
+          error:
+            'Automatic screenshot verification is currently unavailable because GEMINI_API_KEY is not configured.',
+        });
+        return;
+      }
+
+      const storedName = `fbproof_${crypto.randomUUID()}${ext}`;
+      const targetPath = path.resolve(UPLOADS_DIR, storedName);
+      if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+        res.status(400).json({ error: 'Invalid upload path' });
+        return;
+      }
+      fs.writeFileSync(targetPath, file.buffer);
+
+      const fileMeta = {
+        fileName: path.basename(file.originalname).slice(0, 180),
+        storedName,
+        fileUrl: `/api/uploads/${storedName}`,
+        mimeType:
+          ext === '.jpg' || ext === '.jpeg'
+            ? 'image/jpeg'
+            : ext === '.webp'
+              ? 'image/webp'
+              : 'image/png',
+        fileSize: file.size,
+      };
+
+      const targetBusinessName = String(
+        req.body?.businessName || "JM's Layout and Printing Services",
+      ).slice(0, 120);
+      const targetFbUrl = String(
+        req.body?.facebookPageUrl || 'https://facebook.com/jmslayoutandprinting',
+      ).slice(0, 240);
+
+      try {
+        const interaction = await ai.interactions.create({
+          model: 'gemini-helium',
+          store: false,
+          generation_config: { thinking_level: 'low' },
+          input: [
+            {
+              type: 'image',
+              mime_type: fileMeta.mimeType,
+              data: file.buffer.toString('base64'),
+            },
+            {
+              type: 'text',
+              text: [
+                `You are an automated verification gate for ${targetBusinessName} (official Facebook Page: ${targetFbUrl}).`,
+                'Inspect the uploaded screenshot carefully and determine if the customer is genuinely FOLLOWING this Facebook Page.',
+                'Requirements to be APPROVED:',
+                `1. isFacebookScreenshot: The image is clearly a real screenshot from the Facebook app or Facebook website showing a Facebook Page or profile header (not a random photo, meme, selfie, receipt, blank screen, or unrelated app).`,
+                `2. matchesTargetPage: The Facebook Page shown clearly belongs to "${targetBusinessName}" (accept minor capitalization/punctuation differences such as "JM's Layout and Printing Services", "JMs Layout and Printing Services", "JM's Layout & Printing", or handle "jmslayoutandprinting"). Reject if it is any other page or personal account.`,
+                `3. showsFollowingStatus: The screenshot visibly shows the user IS ALREADY FOLLOWING or LIKED the page (for example a "Following" button, "Followed", "Liked" + "Following", or checkmark indicating following). If it shows an unclicked blue "Follow" or "Like" button (meaning they have NOT followed yet), or if no follow status is visible, set showsFollowingStatus to false.`,
+                'Set approved to true ONLY when ALL three (isFacebookScreenshot, matchesTargetPage, showsFollowingStatus) are true.',
+                'Provide a clear 1-sentence reason explaining exactly what you observed in the screenshot.',
+              ].join('\n'),
+            },
+          ],
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                isFacebookScreenshot: { type: 'boolean' },
+                matchesTargetPage: { type: 'boolean' },
+                showsFollowingStatus: { type: 'boolean' },
+                detectedPageName: { type: 'string' },
+                observedFollowButtonText: { type: 'string' },
+                approved: { type: 'boolean' },
+                reason: { type: 'string' },
+              },
+              required: [
+                'isFacebookScreenshot',
+                'matchesTargetPage',
+                'showsFollowingStatus',
+                'detectedPageName',
+                'observedFollowButtonText',
+                'approved',
+                'reason',
+              ],
+            },
+          },
+        });
+
+        const rawJson = interaction.output_text?.trim() || '{}';
+        const analysis = JSON.parse(rawJson) as {
+          isFacebookScreenshot?: boolean;
+          matchesTargetPage?: boolean;
+          showsFollowingStatus?: boolean;
+          detectedPageName?: string;
+          observedFollowButtonText?: string;
+          approved?: boolean;
+          reason?: string;
+        };
+
+        const verified = Boolean(
+          analysis.approved &&
+            analysis.isFacebookScreenshot &&
+            analysis.matchesTargetPage &&
+            analysis.showsFollowingStatus,
+        );
+
+        if (verified) {
+          const verifiedReason =
+            analysis.reason ||
+            "Verified: Screenshot confirms you are following JM's Layout and Printing Services on Facebook.";
+          const verifiedAt = new Date().toISOString();
+          verifiedFollowersStore[uid] = {
+            userId: uid,
+            email: req.user?.email || '',
+            file: fileMeta,
+            detectedPageName: analysis.detectedPageName || targetBusinessName,
+            reason: verifiedReason,
+            verifiedAt,
+          };
+          saveVerifiedFollowersStore(verifiedFollowersStore);
+
+          res.json({
+            verified: true,
+            alreadyVerified: false,
+            banned: false,
+            shouldBan: false,
+            file: fileMeta,
+            analysis,
+            verifiedAt,
+            reason: verifiedReason,
+          });
+          return;
+        }
+
+        const failReason = String(
+          analysis.reason ||
+            "Screenshot rejected: It does not show you following JM's Layout and Printing Services on Facebook.",
+        ).slice(0, 290);
+
+        if (!isCallerAdmin) {
+          restrictedUsersStore[uid] = {
+            userId: uid,
+            email: req.user?.email || '',
+            reason: failReason,
+            fbProofUrl: fileMeta.fileUrl,
+            active: true,
+            updatedAt: new Date().toISOString(),
+          };
+          saveRestrictedUsersStore(restrictedUsersStore);
+        }
+
+        res.json({
+          verified: false,
+          banned: !isCallerAdmin,
+          shouldBan: !isCallerAdmin,
+          isAdminTest: isCallerAdmin,
+          file: fileMeta,
+          analysis,
+          reason: failReason,
+        });
+      } catch (err) {
+        console.error('Gemini Facebook screenshot verification failed:', err);
+        res.status(502).json({
+          error:
+            err instanceof Error
+              ? `Automatic screenshot verification error: ${err.message}`
+              : 'Unable to verify screenshot automatically right now. Please try again.',
+        });
+      }
+    },
+  );
+
+  // Admin: Clear server-side auto-ban record when unbanning a user
+  app.post('/api/admin/unban-user', requireAdmin, (req: AuthRequest, res) => {
+    const userId = String(req.body?.userId || '').trim();
+    if (!userId) {
+      res.status(400).json({ error: 'userId is required' });
+      return;
+    }
+    if (restrictedUsersStore[userId]) {
+      restrictedUsersStore[userId].active = false;
+      restrictedUsersStore[userId].updatedAt = new Date().toISOString();
+      saveRestrictedUsersStore(restrictedUsersStore);
+    }
+    res.json({ unbanned: true });
   });
 
   // Secure File Upload: Admin Product Image
@@ -918,7 +1335,7 @@ async function startServer() {
       return;
     }
 
-    if (txn.userId !== req.user!.uid && req.user?.email?.toLowerCase() !== PRIMARY_ADMIN_EMAIL.toLowerCase()) {
+    if (txn.userId !== req.user!.uid && !isAdminEmail(req.user?.email)) {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }

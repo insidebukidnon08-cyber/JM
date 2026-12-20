@@ -10,6 +10,11 @@
         "email": { "type": "string", "format": "email", "maxLength": 160 },
         "phone": { "type": "string", "maxLength": 40 },
         "address": { "type": "string", "maxLength": 300 },
+        "fbFollowVerified": { "type": "boolean" },
+        "fbProofUrl": { "type": "string", "maxLength": 500 },
+        "fbProofFileName": { "type": "string", "maxLength": 200 },
+        "fbProofMimeType": { "type": "string", "maxLength": 120 },
+        "fbVerifiedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -128,6 +133,9 @@
         "promoCode": { "type": "string", "maxLength": 40 },
         "promoRedemptionId": { "type": "string", "maxLength": 128 },
         "fbFollowConfirmed": { "type": "boolean" },
+        "fbProofUrl": { "type": "string", "maxLength": 500 },
+        "fbProofFileName": { "type": "string", "maxLength": 200 },
+        "fbProofMimeType": { "type": "string", "maxLength": 120 },
         "deliveryFee": { "type": "number" },
         "deliveryFeeConfirmed": { "type": "boolean" },
         "totalAmount": { "type": "number" },
@@ -479,6 +487,9 @@
         "deliveryFee": { "type": "number" },
         "finalTotal": { "type": "number" },
         "fbFollowConfirmed": { "type": "boolean" },
+        "fbProofUrl": { "type": "string", "maxLength": 500 },
+        "fbProofFileName": { "type": "string", "maxLength": 200 },
+        "fbProofMimeType": { "type": "string", "maxLength": 120 },
         "fbVerificationStatus": { "type": "string", "enum": ["PENDING", "VERIFIED", "REJECTED"] },
         "redeemedAt": { "type": "string", "format": "date-time" },
         "verifiedBy": { "type": "string", "maxLength": 160 },
@@ -486,6 +497,25 @@
         "adminNote": { "type": "string", "maxLength": 300 }
       },
       "required": ["promoId", "promoCode", "promoName", "userId", "customerName", "customerEmail", "orderCode", "subtotal", "discountAmount", "deliveryFee", "finalTotal", "fbFollowConfirmed", "fbVerificationStatus", "redeemedAt"]
+    },
+    "RestrictedUser": {
+      "title": "RestrictedUser",
+      "description": "Account banned or restricted from using the storefront or promos for violating promo/follow rules",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "promoCode": { "type": "string", "maxLength": 40 },
+        "orderCode": { "type": "string", "maxLength": 32 },
+        "fbProofUrl": { "type": "string", "maxLength": 500 },
+        "active": { "type": "boolean" },
+        "restrictedBy": { "type": "string", "maxLength": 160 },
+        "restrictedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "reason", "active", "restrictedAt", "updatedAt"]
     },
     "AdminSecurity": {
       "title": "AdminSecurity",
@@ -565,6 +595,10 @@
     "/promo_redemptions/{redemptionId}": {
       "schema": { "$ref": "#/entities/PromoRedemption" },
       "description": "Promo redemption history isolated to owner or admin"
+    },
+    "/restricted_users/{userId}": {
+      "schema": { "$ref": "#/entities/RestrictedUser" },
+      "description": "Banned or restricted customer accounts blocked from site access and orders"
     },
     "/admin_security/{docId}": {
       "schema": { "$ref": "#/entities/AdminSecurity" },

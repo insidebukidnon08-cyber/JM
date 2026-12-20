@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { BUSINESS_LOGO_URL, PHOTO_SIZE_GUIDE, PRICELIST_PDF_URL } from '../data/seedCatalog';
+import { markFbPageOpened } from '../lib/fbFollowTracker';
 import { formatPhp } from '../lib/firestoreStore';
 import { AboutUsSection } from './AboutUsSection';
 import { InfluencerSpotlightSection } from './InfluencerSpotlightSection';
@@ -447,6 +448,11 @@ export function StorefrontView({
                       href={settings.facebookPage || 'https://facebook.com/jmslayoutandprinting'}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={() =>
+                        markFbPageOpened(
+                          settings.facebookPage || 'https://facebook.com/jmslayoutandprinting',
+                        )
+                      }
                       className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full bg-white border border-[#F8A8C5] text-xs font-semibold text-[#1877F2] hover:bg-[#FCE4EC]/40 transition-colors whitespace-nowrap"
                     >
                       <Facebook className="w-4 h-4" />
@@ -502,7 +508,7 @@ export function StorefrontView({
                   2
                 </span>
                 <p>
-                  Copy the exclusive <strong>Christmas Promo Code</strong> published in our official Facebook Page <strong>BIO</strong>.
+                  Take a <strong>screenshot</strong> proving you follow our Facebook Page and copy the exclusive <strong>Promo Code</strong> from our Page <strong>BIO</strong>.
                 </p>
               </div>
               <div className="flex items-start gap-2.5">
@@ -510,7 +516,7 @@ export function StorefrontView({
                   3
                 </span>
                 <p>
-                  Enter the promo code at <strong>Checkout</strong> to deduct ₱{Number(promoBanner?.discountAmount ?? 20).toFixed(2)} (or get ₱1–₱19 orders <strong>FREE</strong> on products!). Valid until December 30, 2026.
+                  Upload your <strong>follow proof screenshot</strong> &amp; enter the code at <strong>Checkout</strong> to deduct ₱{Number(promoBanner?.discountAmount ?? 20).toFixed(2)} (or get ₱1–₱19 orders <strong>FREE</strong> on products!). Users who do not follow may be restricted or banned from the site.
                 </p>
               </div>
             </div>
@@ -520,6 +526,11 @@ export function StorefrontView({
                 href={settings.facebookPage || 'https://facebook.com/jmslayoutandprinting'}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={() =>
+                  markFbPageOpened(
+                    settings.facebookPage || 'https://facebook.com/jmslayoutandprinting',
+                  )
+                }
                 className="w-full inline-flex items-center justify-center gap-2 py-3 px-5 rounded-full bg-[#1877F2] text-white text-xs font-semibold hover:opacity-95"
               >
                 <Facebook className="w-4 h-4" />

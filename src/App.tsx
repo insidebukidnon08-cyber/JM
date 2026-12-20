@@ -9,7 +9,9 @@ import {
   fetchPublicSettings,
   formatFirestoreDate,
   formatPhp,
+  getCurrentStaffAccess,
   subscribeToCustomerOrders,
+  subscribeToMyRestriction,
   subscribeToPublicSettings,
 } from './lib/firestoreStore';
 import { downloadReceiptImage, type ReceiptData } from './lib/receiptDownload';
@@ -29,6 +31,8 @@ import { AdminPortal } from './components/AdminPortal';
 import { SeasonalEffects } from './components/SeasonalEffects';
 import { SeasonalMusicPlayer } from './components/SeasonalMusicPlayer';
 import { MaintenanceScreen } from './components/MaintenanceScreen';
+import { RestrictedAccountScreen } from './components/RestrictedAccountScreen';
+import { WelcomeScreen } from './components/WelcomeScreen';
 import {
   DELIVERY_OPTION_LABELS,
   type BusinessSettings,
@@ -40,6 +44,7 @@ import {
   type PaymentMethod,
   type Product,
   type PublicPromoBannerInfo,
+  type RestrictedUserRecord,
   type SeasonalTheme,
   type UploadedFileMeta,
 } from './types';
@@ -49,6 +54,15 @@ function MainApp() {
 
   const [activeRoute, setActiveRoute] = useState<ActiveRoute>(() => {
     return window.location.pathname === '/admin' ? 'admin' : 'home';
+  });
+  const [showWelcome, setShowWelcome] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    if (window.location.pathname === '/admin') return false;
+    try {
+      return sessionStorage.getItem('jms_welcome_entered_v1') !== '1';
+    } catch {
+      return true;
+    }
   });
 
   const [settings, setSettings] = useState<BusinessSettings>(DEFAULT_BUSINESS_SETTINGS);
@@ -92,6 +106,8 @@ function MainApp() {
   const [clientOrders, setClientOrders] = useState<OrderRecord[]>([]);
   const [readNotifIds, setReadNotifIds] = useState<string[]>([]);
   const prevOrderSigsRef = useRef<Record<string, string>>({});
+  const [accountRestriction, setAccountRestriction] = useState<RestrictedUserRecord | null>(null);
+  const [isAdminBypass, setIsAdminBypass] = useState(false);
 
   useEffect(() => {
     testConnection();
@@ -100,6 +116,32 @@ function MainApp() {
     });
     return unsubscribe;
   }, []);
+
+  useEffect(() => {
+    if (!user) {
+      setAccountRestriction(null);
+      setIsAdminBypass(false);
+      return;
+    }
+
+    let cancelled = false;
+    getCurrentStaffAccess(user.uid, user.email)
+      .then((access) => {
+        if (!cancelled) setIsAdminBypass(access.allowed);
+      })
+      .catch(() => {
+        if (!cancelled) setIsAdminBypass(false);
+      });
+
+    const unsubRestriction = subscribeToMyRestriction(user.uid, (record) => {
+      if (!cancelled) setAccountRestriction(record);
+    });
+
+    return () => {
+      cancelled = true;
+      unsubRestriction();
+    };
+  }, [user]);
 
   useEffect(() => {
     if (!user) {
@@ -238,9 +280,22 @@ function MainApp() {
       setTimeout(() => {
         document.getElementById('about-us')?.scrollIntoView({ behavior: 'smooth' });
       }, 60);
+    } else if (route === 'influencers') {
+      setTimeout(() => {
+        document.getElementById('featured-influencer')?.scrollIntoView({ behavior: 'smooth' });
+      }, 60);
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
+  };
+
+  const handleEnterHome = () => {
+    try {
+      sessionStorage.setItem('jms_welcome_entered_v1', '1');
+    } catch {
+      // ignore sessionStorage errors
+    }
+    setShowWelcome(false);
   };
 
   const handleToggleFavorite = (productId: string) => {
@@ -516,6 +571,17 @@ function MainApp() {
   const messengerName = settings.messengerName || 'MATT CATALAN';
   const messengerUrl = settings.messengerUrl || 'https://m.me/';
 
+  if (accountRestriction?.active && user && !isAdminBypass && activeRoute !== 'admin') {
+    return (
+      <RestrictedAccountScreen
+        user={user}
+        restriction={accountRestriction}
+        settings={settings}
+        onOpenAdmin={() => handleNavigate('admin')}
+      />
+    );
+  }
+
   if (settings.maintenanceMode && activeRoute !== 'admin') {
     return (
       <MaintenanceScreen
@@ -527,6 +593,17 @@ function MainApp() {
 
   return (
     <div className="min-h-screen flex flex-col theme-page-bg bg-[#FFF9FC] text-[#29232A] pb-20 md:pb-0">
+      {showWelcome && activeRoute !== 'admin' && (
+        <WelcomeScreen
+          settings={settings}
+          theme={activeTheme}
+          onEnterHome={handleEnterHome}
+          onOpenAdmin={() => {
+            handleEnterHome();
+            handleNavigate('admin');
+          }}
+        />
+      )}
       {activeRoute !== 'admin' && <SeasonalEffects theme={activeTheme} mode="ambient" />}
       <Navbar
         activeRoute={activeRoute}
@@ -574,7 +651,10 @@ function MainApp() {
       )}
 
       <main className="flex-1">
-        {(activeRoute === 'home' || activeRoute === 'services' || activeRoute === 'about') && (
+        {(activeRoute === 'home' ||
+          activeRoute === 'services' ||
+          activeRoute === 'about' ||
+          activeRoute === 'influencers') && (
           <StorefrontView
             products={products}
             categories={categories}
@@ -677,6 +757,13 @@ function MainApp() {
               className="hover:text-[#F43F78]"
             >
               Printing Services
+            </button>
+            <button
+              type="button"
+              onClick={() => handleNavigate('influencers')}
+              className="hover:text-[#F43F78]"
+            >
+              Influencer Clients
             </button>
             <button
               type="button"

@@ -2,6 +2,7 @@ import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Camera,
   Check,
   CheckCircle2,
   Copy,
@@ -11,11 +12,14 @@ import {
   FileCheck2,
   FileText,
   Gift,
+  Loader2,
   Lock,
   MapPin,
   MessageCircle,
   Navigation,
   Palette,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Store,
   Truck,
@@ -24,12 +28,21 @@ import {
   Zap,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { authFetch, parseJsonResponse, signInWithGoogle } from '../lib/firebase';
+import { auth, authFetch, parseJsonResponse, signInWithGoogle } from '../lib/firebase';
 import {
+  evaluateFbReturn,
+  markFbPageOpened,
+  readFbFollowState,
+  type FbFollowState,
+} from '../lib/fbFollowTracker';
+import {
+  autoBanSelfForWrongFbProofFirestore,
   createPrintOrder,
   fetchCustomerProfile,
   formatPhp,
+  markCustomerFbFollowVerified,
   redeemPromoCodeFirestore,
+  resetOwnAdminFbFollowTestFirestore,
   rollbackPromoRedemptionFirestore,
   syncCustomerProfile,
   validatePromoCodeFirestore,
@@ -84,7 +97,7 @@ export function CheckoutModal({
   user,
   onOrderCreated,
 }: CheckoutModalProps) {
-  const [step, setStep] = useState<1 | 2>(1);
+  const [step, setStep] = useState<1 | 2 | 3>(1);
   const [fullName, setFullName] = useState(user?.displayName || '');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState(user?.email || '');
@@ -101,9 +114,23 @@ export function CheckoutModal({
   const [onlineProvider, setOnlineProvider] = useState<OnlineSubChoice>('ONLINE_GCASH');
   const [showLocationMap, setShowLocationMap] = useState(false);
 
-  // Christmas Promo State (server-validated)
+  // Mandatory Pre-Checkout Facebook Follow AI Verification + Promo State
   const [promoCodeInput, setPromoCodeInput] = useState('');
-  const [fbFollowConfirmed, setFbFollowConfirmed] = useState(false);
+  const [fbFollowState, setFbFollowState] = useState<FbFollowState>(() => readFbFollowState());
+  const [fbFollowConfirmed, setFbFollowConfirmed] = useState(
+    () => readFbFollowState().status === 'CHECKED',
+  );
+  const [fbProofFile, setFbProofFile] = useState<UploadedFileMeta | null>(null);
+  const [fbProofPreviewUrl, setFbProofPreviewUrl] = useState<string>('');
+  const [uploadingFbProof, setUploadingFbProof] = useState(false);
+  const [fbCheckingSavedStatus, setFbCheckingSavedStatus] = useState(false);
+  const [fbProofVerified, setFbProofVerified] = useState(false);
+  const [fbAlreadyVerifiedOnce, setFbAlreadyVerifiedOnce] = useState(false);
+  const [fbIsAdmin, setFbIsAdmin] = useState(false);
+  const [fbCheckResult, setFbCheckResult] = useState<'IDLE' | 'CHECKING' | 'APPROVED' | 'WRONG'>('IDLE');
+  const [fbCheckReason, setFbCheckReason] = useState('');
+  const [fbDetectedPage, setFbDetectedPage] = useState('');
+  const [fbAdminTestWarning, setFbAdminTestWarning] = useState(false);
   const [validatingPromo, setValidatingPromo] = useState(false);
   const [appliedPromo, setAppliedPromo] = useState<PromoValidationResult | null>(null);
   const [promoError, setPromoError] = useState('');
@@ -125,14 +152,40 @@ export function CheckoutModal({
   }, [user, fullName, email]);
 
   useEffect(() => {
-    if (open && user) {
+    if (!open) return;
+    let cancelled = false;
+    setError('');
+    setPromoError('');
+    setCustomLayoutRequested(false);
+    setRushOrderRequested(false);
+    setGeneralFiles([]);
+    setFbAdminTestWarning(false);
+
+    if (!user) {
       setStep(1);
-      setError('');
-      setPromoError('');
-      setCustomLayoutRequested(false);
-      setRushOrderRequested(false);
-      setGeneralFiles([]);
-      fetchCustomerProfile(user.uid).then((profile) => {
+      setFbCheckingSavedStatus(false);
+      setFbProofFile(null);
+      setFbProofPreviewUrl('');
+      setFbProofVerified(false);
+      setFbAlreadyVerifiedOnce(false);
+      setFbIsAdmin(false);
+      setFbCheckResult('IDLE');
+      setFbCheckReason('');
+      setFbDetectedPage('');
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setFbCheckingSavedStatus(true);
+    Promise.all([
+      fetchCustomerProfile(user.uid).catch(() => null),
+      authFetch('/api/uploads/fb-follow-status')
+        .then((resp) => (resp.ok ? resp.json() : null))
+        .catch(() => null),
+    ])
+      .then(([profile, serverStatus]) => {
+        if (cancelled) return;
         if (profile) {
           if (profile.fullName) setFullName(profile.fullName);
           if (profile.email) setEmail(profile.email);
@@ -142,16 +195,95 @@ export function CheckoutModal({
           if (user.displayName) setFullName(user.displayName);
           if (user.email) setEmail(user.email);
         }
-      }).catch(() => {});
-    } else if (open) {
-      setStep(1);
-      setError('');
-      setPromoError('');
-      setCustomLayoutRequested(false);
-      setRushOrderRequested(false);
-      setGeneralFiles([]);
+
+        const isAdminUser = Boolean(serverStatus?.isAdmin);
+        setFbIsAdmin(isAdminUser);
+
+        const serverVerifiedFile =
+          serverStatus?.verified && !serverStatus?.banned && serverStatus?.file?.fileUrl
+            ? (serverStatus.file as UploadedFileMeta)
+            : null;
+        const profileVerifiedFile: UploadedFileMeta | null =
+          !serverStatus?.banned && profile?.fbFollowVerified && profile?.fbProofUrl
+            ? {
+                fileName: profile.fbProofFileName || 'Verified FB Follow Screenshot',
+                storedName: 'verified',
+                fileUrl: profile.fbProofUrl,
+                mimeType: profile.fbProofMimeType || 'image/png',
+                fileSize: 0,
+              }
+            : null;
+
+        const savedFile = serverVerifiedFile || profileVerifiedFile;
+        if (savedFile) {
+          setFbProofFile(savedFile);
+          setFbProofPreviewUrl('');
+          setFbProofVerified(true);
+          setFbAlreadyVerifiedOnce(true);
+          setFbFollowConfirmed(true);
+          setFbCheckResult('APPROVED');
+          setFbCheckReason(
+            serverStatus?.reason ||
+              "One-time Facebook follow check already completed for your account. No need to upload another screenshot.",
+          );
+          setFbDetectedPage(
+            serverStatus?.detectedPageName || settings.businessName || "JM's Layout and Printing Services",
+          );
+          setStep(2);
+
+          if (serverVerifiedFile && profile?.fbFollowVerified !== true) {
+            void markCustomerFbFollowVerified({
+              uid: user.uid,
+              fullName: profile?.fullName || user.displayName || 'Customer',
+              email: profile?.email || user.email || '',
+              file: serverVerifiedFile,
+            });
+          }
+        } else {
+          setStep(1);
+          setFbProofFile(null);
+          setFbProofPreviewUrl('');
+          setFbProofVerified(false);
+          setFbAlreadyVerifiedOnce(false);
+          setFbCheckResult('IDLE');
+          setFbCheckReason('');
+          setFbDetectedPage('');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setFbCheckingSavedStatus(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, user, settings.businessName]);
+
+  useEffect(() => {
+    if (!open) return;
+    const latest = readFbFollowState();
+    setFbFollowState(latest);
+    if (latest.status === 'CHECKED') {
+      setFbFollowConfirmed(true);
     }
-  }, [open, user]);
+
+    const handleReturnFromFb = () => {
+      if (document.visibilityState === 'hidden') return;
+      const evaluated = evaluateFbReturn();
+      setFbFollowState(evaluated);
+      if (evaluated.status === 'CHECKED') {
+        setFbFollowConfirmed(true);
+        setPromoError('');
+      }
+    };
+
+    window.addEventListener('focus', handleReturnFromFb);
+    document.addEventListener('visibilitychange', handleReturnFromFb);
+    return () => {
+      window.removeEventListener('focus', handleReturnFromFb);
+      document.removeEventListener('visibilitychange', handleReturnFromFb);
+    };
+  }, [open]);
 
   useEffect(() => {
     return () => {
@@ -160,6 +292,14 @@ export function CheckoutModal({
       }
     };
   }, [receiptPreviewUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (fbProofPreviewUrl && fbProofPreviewUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(fbProofPreviewUrl);
+      }
+    };
+  }, [fbProofPreviewUrl]);
 
   if (!open) return null;
 
@@ -284,6 +424,7 @@ export function CheckoutModal({
     nextPromoCode: string,
     nextFee: number,
     nextFbConfirmed: boolean,
+    nextFbProofUrl: string | undefined = fbProofFile?.fileUrl,
   ) => {
     if (!nextPromoCode || !user) return;
     setValidatingPromo(true);
@@ -295,6 +436,7 @@ export function CheckoutModal({
         subtotal,
         deliveryFee: nextFee,
         fbFollowConfirmed: nextFbConfirmed,
+        fbProofUrl: nextFbProofUrl,
       });
       if (!json.valid) {
         setAppliedPromo(null);
@@ -306,6 +448,163 @@ export function CheckoutModal({
       setPromoError('Unable to validate promo code right now.');
     } finally {
       setValidatingPromo(false);
+    }
+  };
+
+  const handleFbProofUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (fbProofVerified) {
+      setError("Your Facebook follow screenshot is already verified once for your account. No need to upload again.");
+      return;
+    }
+    setError('');
+    setPromoError('');
+    setFbAdminTestWarning(false);
+
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    if (!['jpg', 'jpeg', 'png', 'webp'].includes(ext)) {
+      setError('Only JPG, PNG, and WEBP screenshot images are allowed.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setError('Screenshot image must be 10MB or smaller.');
+      return;
+    }
+
+    if (!user) {
+      try {
+        await signInWithGoogle();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Please sign in first to verify your Facebook follow screenshot.');
+        return;
+      }
+    }
+
+    const activeUser = user || auth.currentUser;
+    if (!activeUser) {
+      setError('Please sign in with Google first to verify your Facebook follow screenshot.');
+      return;
+    }
+
+    const localPreview = URL.createObjectURL(file);
+    if (fbProofPreviewUrl && fbProofPreviewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(fbProofPreviewUrl);
+    }
+    setFbProofPreviewUrl(localPreview);
+    setFbProofVerified(false);
+    setFbCheckResult('CHECKING');
+    setFbCheckReason('');
+    setFbDetectedPage('');
+    setUploadingFbProof(true);
+
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('businessName', settings.businessName || "JM's Layout and Printing Services");
+    formData.append('facebookPageUrl', settings.facebookPage || 'https://facebook.com/jmslayoutandprinting');
+
+    try {
+      const resp = await authFetch('/api/uploads/verify-fb-follow', {
+        method: 'POST',
+        body: formData,
+      });
+      const json = await parseJsonResponse<{
+        verified?: boolean;
+        alreadyVerified?: boolean;
+        banned?: boolean;
+        shouldBan?: boolean;
+        isAdminTest?: boolean;
+        file?: UploadedFileMeta;
+        analysis?: {
+          isFacebookScreenshot?: boolean;
+          matchesTargetPage?: boolean;
+          showsFollowingStatus?: boolean;
+          detectedPageName?: string;
+          observedFollowButtonText?: string;
+          approved?: boolean;
+          reason?: string;
+        };
+        reason?: string;
+        error?: string;
+      }>(
+        resp,
+        'Automatic screenshot verification is unavailable because the verification server did not respond.',
+      );
+
+      if (resp.status === 403 && json?.banned) {
+        const banReason =
+          json.reason ||
+          "Your account is restricted because your screenshot did not show you following JM's Layout and Printing Services on Facebook.";
+        setFbProofVerified(false);
+        setFbFollowConfirmed(false);
+        setFbCheckResult('WRONG');
+        setFbCheckReason(banReason);
+        await autoBanSelfForWrongFbProofFirestore({
+          userId: activeUser.uid,
+          email: activeUser.email || email,
+          customerName: fullName || activeUser.displayName || 'Customer',
+          reason: banReason,
+        });
+        return;
+      }
+
+      if (!resp.ok) {
+        throw new Error(json?.error || 'Unable to verify screenshot automatically right now. Please try again.');
+      }
+
+      if (json?.verified && json?.file?.fileUrl) {
+        setFbProofFile(json.file);
+        setFbProofVerified(true);
+        setFbAlreadyVerifiedOnce(true);
+        setFbFollowConfirmed(true);
+        setFbCheckResult('APPROVED');
+        setFbCheckReason(
+          json.reason ||
+            "Verified: Your screenshot confirms you are following JM's Layout and Printing Services on Facebook.",
+        );
+        setFbDetectedPage(json.analysis?.detectedPageName || settings.businessName || "JM's Layout and Printing Services");
+        setError('');
+        await markCustomerFbFollowVerified({
+          uid: activeUser.uid,
+          fullName: fullName || activeUser.displayName || 'Customer',
+          email: activeUser.email || email,
+          file: json.file,
+        });
+        return;
+      }
+
+      const failReason =
+        json?.reason ||
+        "Wrong screenshot: This image does not show you following JM's Layout and Printing Services on Facebook.";
+      setFbProofFile(json?.file || null);
+      setFbProofVerified(false);
+      setFbFollowConfirmed(false);
+      setAppliedPromo(null);
+      setFbCheckResult('WRONG');
+      setFbCheckReason(failReason);
+      setFbDetectedPage(json?.analysis?.detectedPageName || '');
+      if (json?.isAdminTest) {
+        setFbAdminTestWarning(true);
+      }
+
+      if (json?.shouldBan) {
+        await autoBanSelfForWrongFbProofFirestore({
+          userId: activeUser.uid,
+          email: activeUser.email || email,
+          customerName: fullName || activeUser.displayName || 'Customer',
+          reason: failReason,
+          fbProofUrl: json?.file?.fileUrl,
+        });
+      }
+    } catch (err) {
+      setFbCheckResult('IDLE');
+      setFbProofFile(null);
+      setFbProofPreviewUrl('');
+      setFbProofVerified(false);
+      setError(err instanceof Error ? err.message : 'Unable to check screenshot right now. Please try again.');
+    } finally {
+      setUploadingFbProof(false);
     }
   };
 
@@ -323,7 +622,18 @@ export function CheckoutModal({
       setPromoError("Please confirm that you are following JM's Layout and Printing Services on Facebook.");
       return;
     }
-    await revalidatePromoForFee(promoCodeInput.trim().toUpperCase(), deliveryFee, fbFollowConfirmed);
+    if (promoBanner?.requiresFbFollow !== false && !fbProofFile?.fileUrl) {
+      setPromoError(
+        "Please upload a screenshot proving that you follow JM's Layout and Printing Services on Facebook before applying the promo discount.",
+      );
+      return;
+    }
+    await revalidatePromoForFee(
+      promoCodeInput.trim().toUpperCase(),
+      deliveryFee,
+      fbFollowConfirmed,
+      fbProofFile?.fileUrl,
+    );
   };
 
   const handleDeliveryOptionChange = (nextOption: DeliveryOption) => {
@@ -333,6 +643,7 @@ export function CheckoutModal({
         appliedPromo.promoCode,
         getDeliveryFeeForOption(nextOption),
         fbFollowConfirmed,
+        fbProofFile?.fileUrl,
       );
     }
   };
@@ -355,6 +666,7 @@ export function CheckoutModal({
         appliedPromo.promoCode,
         getDeliveryFeeForOption(nextDeliveryOpt),
         fbFollowConfirmed,
+        fbProofFile?.fileUrl,
       );
     }
   };
@@ -476,10 +788,32 @@ export function CheckoutModal({
     }
   };
 
+  const goToDetailsStep = () => {
+    setError('');
+    if (!user) {
+      setError('Please sign in with Google above before verifying your Facebook follow screenshot.');
+      return;
+    }
+    if (!fbProofVerified || !fbProofFile?.fileUrl) {
+      setError(
+        "Please upload a valid screenshot showing you follow JM's Layout and Printing Services on Facebook before proceeding to checkout.",
+      );
+      return;
+    }
+    setStep(2);
+  };
+
   const goNextStep = () => {
     setError('');
     if (!user) {
       setError('Please sign in with Google above to continue.');
+      return;
+    }
+    if (!fbProofVerified || !fbProofFile?.fileUrl) {
+      setStep(1);
+      setError(
+        "Please pass the automatic Facebook follow screenshot check first before continuing.",
+      );
       return;
     }
     if (moqViolations.length > 0) {
@@ -493,7 +827,7 @@ export function CheckoutModal({
       setError('Please enter your full name, active contact number, and email address.');
       return;
     }
-    setStep(2);
+    setStep(3);
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -502,6 +836,13 @@ export function CheckoutModal({
 
     if (!user) {
       setError('Please sign in with Google so we can secure your order and tracking record.');
+      return;
+    }
+    if (!fbProofVerified || !fbProofFile?.fileUrl) {
+      setStep(1);
+      setError(
+        "Automatic Facebook follow screenshot verification is required before placing an order.",
+      );
       return;
     }
     if (!fullName.trim() || !phone.trim() || !email.trim()) {
@@ -563,6 +904,13 @@ export function CheckoutModal({
       let appliedCode = '';
 
       if (appliedPromo?.valid && appliedPromo.promoCode) {
+        if (appliedPromo.requiresFbFollow && (!fbFollowConfirmed || !fbProofFile?.fileUrl)) {
+          setError(
+            "Please upload a screenshot proving that you follow JM's Layout and Printing Services on Facebook to use this promo code.",
+          );
+          setSubmitting(false);
+          return;
+        }
         const redeemResult = await redeemPromoCodeFirestore({
           code: appliedPromo.promoCode,
           userId: user.uid,
@@ -572,6 +920,9 @@ export function CheckoutModal({
           subtotal,
           deliveryFee,
           fbFollowConfirmed,
+          fbProofUrl: fbProofFile?.fileUrl,
+          fbProofFileName: fbProofFile?.fileName,
+          fbProofMimeType: fbProofFile?.mimeType,
         });
         promoRedemptionId = redeemResult.redemptionId;
         serverDiscount = Number(redeemResult.discountAmount || 0);
@@ -611,7 +962,8 @@ export function CheckoutModal({
         discountAmount: serverDiscount,
         promoCode: appliedCode || undefined,
         promoRedemptionId: promoRedemptionId || undefined,
-        fbFollowConfirmed: appliedCode ? fbFollowConfirmed : undefined,
+        fbFollowConfirmed: true,
+        fbProofFile,
         deliveryFee,
         deliveryFeeConfirmed: activeDeliveryOption !== 'JNT_EXPRESS',
         totalAmount: serverFinalTotal,
@@ -619,6 +971,11 @@ export function CheckoutModal({
         generalFiles,
         receiptFile: mainPayment === 'ONLINE' && serverFinalTotal > 0 ? receiptFile : null,
       });
+
+      setAppliedPromo(null);
+      setPromoCodeInput('');
+      setReceiptFile(null);
+      setReceiptPreviewUrl('');
 
       onOrderCreated({
         orderId,
@@ -675,18 +1032,23 @@ export function CheckoutModal({
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-3 gap-2.5">
             {[
-              { num: 1 as const, label: 'Contact & Print Files' },
-              { num: 2 as const, label: 'Delivery & Payment' },
+              { num: 1 as const, label: fbProofVerified ? 'FB Verified ✓' : 'FB Follow Check' },
+              { num: 2 as const, label: 'Contact & Print Files' },
+              { num: 3 as const, label: 'Promo & Payment' },
             ].map((s) => {
               const active = step === s.num;
-              const done = step > s.num;
+              const done = step > s.num || (s.num === 1 && fbProofVerified);
               return (
                 <button
                   key={s.num}
                   type="button"
-                  onClick={() => s.num < step && setStep(s.num)}
+                  onClick={() => {
+                    if (s.num === 1 || s.num < step || (s.num === 2 && fbProofVerified)) {
+                      setStep(s.num);
+                    }
+                  }}
                   className="text-left space-y-1.5"
                 >
                   <div
@@ -720,6 +1082,272 @@ export function CheckoutModal({
                   <div className="p-4 rounded-2xl border border-[#F8A8C5] bg-[#FCE4EC]/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <p className="text-sm font-semibold text-[#29232A]">
+                        Sign in first before checking out
+                      </p>
+                      <p className="text-xs text-[#89818A] mt-0.5">
+                        Required to run your one-time Facebook follow verification.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => signInWithGoogle()}
+                      className="pink-btn-primary px-5 py-2.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0"
+                    >
+                      Sign in with Google
+                    </button>
+                  </div>
+                ) : (
+                  <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-[#FCE4EC] text-xs text-emerald-700 font-medium">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>Signed in as {user.email}</span>
+                  </div>
+                )}
+
+                {fbCheckingSavedStatus ? (
+                  <div className="rounded-[22px] border border-[#F8A8C5] bg-white p-8 flex flex-col items-center justify-center text-center gap-2.5">
+                    <Loader2 className="w-7 h-7 text-[#F43F78] animate-spin" />
+                    <p className="text-sm font-semibold text-[#29232A]">
+                      Checking your account&apos;s Facebook follow status...
+                    </p>
+                    <p className="text-xs text-[#89818A]">
+                      If you already followed and verified once, we&apos;ll skip you straight to checkout.
+                    </p>
+                  </div>
+                ) : fbProofVerified && fbProofFile?.fileUrl ? (
+                  <div className="rounded-[22px] border border-emerald-300 bg-white p-5 space-y-4 shadow-xs">
+                    <div className="flex items-start gap-3">
+                      <div className="w-10 h-10 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                        <ShieldCheck className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                          {fbAlreadyVerifiedOnce ? 'One-Time Check Completed' : 'Verified Follower'}
+                        </p>
+                        <h3 className="text-base font-semibold text-[#29232A]">
+                          Facebook Follow Already Verified ✓
+                        </h3>
+                        <p className="text-xs text-[#5E5660] mt-1 leading-relaxed">
+                          You have already verified that you follow{' '}
+                          <strong>{settings.businessName || "JM's Layout and Printing Services"}</strong>.
+                          This check only runs once per account—you do not need to upload another screenshot.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3 flex flex-col sm:flex-row items-start sm:items-center gap-3">
+                      <img
+                        src={fbProofPreviewUrl || fbProofFile.fileUrl}
+                        alt="Verified Facebook follow screenshot"
+                        referrerPolicy="no-referrer"
+                        className="w-20 h-20 rounded-xl object-cover border border-emerald-300 shrink-0 bg-white"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="text-xs font-semibold text-emerald-900 truncate">
+                          {fbProofFile.fileName || 'Verified Screenshot'}
+                        </p>
+                        {fbDetectedPage && (
+                          <p className="text-[11px] text-emerald-800">
+                            Page: <strong>{fbDetectedPage}</strong>
+                          </p>
+                        )}
+                        {fbCheckReason && (
+                          <p className="text-[11px] text-emerald-800/90 leading-relaxed">
+                            {fbCheckReason}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {fbIsAdmin && user && (
+                      <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-900">
+                        <span>Admin testing tool: reset your own one-time verification if you want to re-test uploading.</span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await Promise.all([
+                              authFetch('/api/uploads/reset-fb-follow-test', { method: 'POST' }).catch(() => null),
+                              resetOwnAdminFbFollowTestFirestore(user.uid),
+                            ]);
+                            setFbProofFile(null);
+                            setFbProofPreviewUrl('');
+                            setFbProofVerified(false);
+                            setFbAlreadyVerifiedOnce(false);
+                            setFbCheckResult('IDLE');
+                            setFbCheckReason('');
+                            setFbDetectedPage('');
+                          }}
+                          className="px-3 py-1 rounded-full bg-white border border-amber-300 font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap shrink-0"
+                        >
+                          Reset Test Check
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded-[22px] border border-[#F8A8C5] bg-white p-5 space-y-4 shadow-xs">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <div className="w-10 h-10 rounded-full bg-[#1877F2]/10 text-[#1877F2] flex items-center justify-center shrink-0">
+                          <Facebook className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <p className="text-[11px] font-bold uppercase tracking-wider text-[#F43F78]">
+                            One-Time Pre-Checkout Check
+                          </p>
+                          <h3 className="text-base font-semibold text-[#29232A]">
+                            Automatic Facebook Follow Verification
+                          </h3>
+                          <p className="text-xs text-[#5E5660] mt-1 leading-relaxed">
+                            Please follow{' '}
+                            <strong>{settings.businessName || "JM's Layout and Printing Services"}</strong> on
+                            Facebook and upload a screenshot showing the{' '}
+                            <strong>&quot;Following&quot;</strong> status. Once verified, you won&apos;t have to do this again!
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Step 1A: Open Facebook Page */}
+                    <div className="rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] p-3.5 flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#29232A]">
+                          1. Follow Our Official Facebook Page
+                        </p>
+                        <p className="text-[11px] text-[#89818A]">
+                          Tap &quot;Follow&quot; on our page, then take a screenshot showing &quot;Following&quot;.
+                        </p>
+                      </div>
+                      <a
+                        href={settings.facebookPage || 'https://facebook.com/jmslayoutandprinting'}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => {
+                          const next = markFbPageOpened(
+                            settings.facebookPage || 'https://facebook.com/jmslayoutandprinting',
+                          );
+                          setFbFollowState(next);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#1877F2] text-white text-xs font-semibold hover:opacity-95 whitespace-nowrap shrink-0"
+                      >
+                        <Facebook className="w-3.5 h-3.5" />
+                        <span>
+                          {fbFollowState.status === 'CHECKED'
+                            ? 'Open Facebook Page ✓'
+                            : 'Follow Us on Facebook'}
+                        </span>
+                      </a>
+                    </div>
+
+                    {/* Step 1B: Upload & Automatic AI Inspection */}
+                    <div className="rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Camera className="w-4 h-4 text-[#F43F78]" />
+                          <p className="text-xs font-semibold text-[#29232A]">
+                            2. Upload Follow Screenshot (Once Only) *
+                          </p>
+                        </div>
+                        <span className="text-[10px] font-semibold px-2.5 py-0.5 rounded-full bg-[#FCE4EC] text-[#F43F78]">
+                          Auto-Checked Once
+                        </span>
+                      </div>
+
+                      <label className="block">
+                        <div className="rounded-2xl border-2 border-dashed border-[#F8A8C5] bg-white hover:bg-[#FCE4EC]/25 transition-colors p-5 text-center cursor-pointer space-y-2">
+                          {uploadingFbProof || fbCheckResult === 'CHECKING' ? (
+                            <div className="flex flex-col items-center gap-2 py-2">
+                              <Loader2 className="w-7 h-7 text-[#F43F78] animate-spin" />
+                              <p className="text-xs font-semibold text-[#29232A]">
+                                Automatically checking your Facebook screenshot...
+                              </p>
+                              <p className="text-[11px] text-[#89818A]">
+                                Verifying page name and &quot;Following&quot; status. Please wait.
+                              </p>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="w-11 h-11 rounded-full bg-[#FCE4EC] text-[#F43F78] flex items-center justify-center mx-auto">
+                                <Upload className="w-5 h-5" />
+                              </div>
+                              <p className="text-xs font-semibold text-[#29232A]">
+                                Click to Upload Facebook Follow Screenshot (JPG, PNG, WEBP)
+                              </p>
+                              <p className="text-[11px] text-[#89818A]">
+                                Must clearly display &quot;JM&apos;s Layout and Printing Services&quot; and &quot;Following&quot;
+                              </p>
+                            </>
+                          )}
+                        </div>
+                        <input
+                          type="file"
+                          accept=".jpg,.jpeg,.png,.webp"
+                          disabled={uploadingFbProof}
+                          onChange={handleFbProofUpload}
+                          className="sr-only"
+                        />
+                      </label>
+
+                      {(fbProofPreviewUrl || fbProofFile?.fileUrl) && (
+                        <div
+                          className={`rounded-2xl border p-3 flex flex-col sm:flex-row items-start sm:items-center gap-3 ${
+                            fbCheckResult === 'WRONG'
+                              ? 'bg-red-50 border-red-200'
+                              : 'bg-white border-[#FCE4EC]'
+                          }`}
+                        >
+                          <img
+                            src={fbProofPreviewUrl || fbProofFile?.fileUrl || ''}
+                            alt="Uploaded Facebook follow screenshot"
+                            referrerPolicy="no-referrer"
+                            className="w-20 h-20 rounded-xl object-cover border border-black/10 shrink-0 bg-white"
+                          />
+                          <div className="min-w-0 flex-1 space-y-1">
+                            {fbCheckResult === 'WRONG' && (
+                              <p className="inline-flex items-center gap-1.5 text-xs font-bold text-red-800">
+                                <ShieldAlert className="w-4 h-4 text-red-600 shrink-0" />
+                                <span>Wrong Screenshot Detected — Account Restricted</span>
+                              </p>
+                            )}
+                            {fbDetectedPage && (
+                              <p className="text-[11px] font-medium text-[#29232A]">
+                                Detected Page: <span className="font-semibold">{fbDetectedPage}</span>
+                              </p>
+                            )}
+                            {fbCheckReason && (
+                              <p className="text-[11px] text-[#5E5660] leading-relaxed">
+                                {fbCheckReason}
+                              </p>
+                            )}
+                            {fbAdminTestWarning && (
+                              <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1 mt-1">
+                                Admin test notice: Customer accounts submitting this wrong screenshot are automatically banned.
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex items-start gap-2 rounded-xl bg-red-50/90 border border-red-200 px-3.5 py-2.5 text-[11px] text-red-900 leading-relaxed">
+                        <ShieldAlert className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                        <span>
+                          <strong>Strict Auto-Ban Policy:</strong> Our automatic checker inspects your
+                          screenshot immediately. Uploading a screenshot of a different page, an unfollowed
+                          page, or an unrelated photo will <strong>immediately ban/restrict</strong> your
+                          account from using the site.
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {step === 2 && (
+              <div className="space-y-4 animate-fade-slide-up">
+                {!user ? (
+                  <div className="p-4 rounded-2xl border border-[#F8A8C5] bg-[#FCE4EC]/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-[#29232A]">
                         Sign in to place your order
                       </p>
                       <p className="text-xs text-[#89818A] mt-0.5">
@@ -735,9 +1363,21 @@ export function CheckoutModal({
                     </button>
                   </div>
                 ) : (
-                  <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-[#FCE4EC] text-xs text-emerald-700 font-medium">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>Signed in as {user.email}</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-[#FCE4EC] text-xs text-emerald-700 font-medium">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>Signed in as {user.email}</span>
+                    </div>
+                    {fbProofVerified && (
+                      <button
+                        type="button"
+                        onClick={() => setStep(1)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-semibold hover:bg-emerald-100"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>FB Follow Verified Once ✓</span>
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -865,7 +1505,7 @@ export function CheckoutModal({
               </div>
             )}
 
-            {step === 2 && (
+            {step === 3 && (
               <div className="space-y-4 animate-fade-slide-up">
                 {/* 🎄 JM'S CHRISTMAS SPECIAL PROMO 🎁 Section */}
                 <div className="rounded-2xl border border-amber-300/70 bg-linear-to-br from-[#FFF9FC] via-[#FCE4EC]/50 to-[#FFF5E6] p-4 space-y-3">
@@ -887,38 +1527,34 @@ export function CheckoutModal({
                     </p>
                   ) : (
                     <>
-                      <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white/90 rounded-xl p-3 border border-[#FCE4EC]">
-                        <p className="text-xs text-[#29232A]">
-                          To enjoy our Christmas discount, please follow our official Facebook page!
-                        </p>
-                        <a
-                          href={settings.facebookPage || 'https://facebook.com/jmslayoutandprinting'}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#1877F2] text-white text-[11px] font-semibold hover:opacity-95 whitespace-nowrap shrink-0"
-                        >
-                          <Facebook className="w-3.5 h-3.5" />
-                          <span>FOLLOW US ON FACEBOOK</span>
-                        </a>
-                      </div>
-
-                      <label className="flex items-start gap-2.5 text-xs text-[#29232A] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={fbFollowConfirmed}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            setFbFollowConfirmed(checked);
-                            if (!checked && appliedPromo?.valid) {
-                              setAppliedPromo(null);
-                            }
-                          }}
-                          className="mt-0.5 accent-[#F43F78]"
-                        />
-                        <span>
-                          I confirm that I am following JM&apos;s Layout and Printing Services on Facebook.
-                        </span>
-                      </label>
+                      {fbProofFile && fbProofVerified && (
+                        <div className="flex items-center justify-between gap-3 rounded-xl bg-emerald-50 border border-emerald-200 p-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <img
+                              src={fbProofPreviewUrl || fbProofFile.fileUrl}
+                              alt="Verified Facebook follow proof screenshot"
+                              referrerPolicy="no-referrer"
+                              className="w-11 h-11 rounded-lg object-cover border border-emerald-300 shrink-0 bg-white"
+                            />
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-emerald-900 inline-flex items-center gap-1">
+                                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                <span>Facebook Follow Auto-Verified ✓</span>
+                              </p>
+                              <p className="text-[10px] text-emerald-700 truncate">
+                                {fbProofFile.fileName} · Enter the Christmas promo code below to claim ₱20 OFF
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setStep(1)}
+                            className="text-[11px] font-semibold text-[#F43F78] hover:underline shrink-0 px-2 py-1"
+                          >
+                            View Proof
+                          </button>
+                        </div>
+                      )}
 
                       <div className="flex flex-col sm:flex-row gap-2">
                         <input
@@ -1493,6 +2129,7 @@ export function CheckoutModal({
                               <img
                                 src={receiptPreviewUrl || receiptFile.fileUrl}
                                 alt="Uploaded payment receipt preview"
+                                referrerPolicy="no-referrer"
                                 className="max-h-56 w-auto object-contain"
                               />
                             </div>
@@ -1552,10 +2189,10 @@ export function CheckoutModal({
 
             {/* Step Navigation Buttons */}
             <div className="flex items-center justify-between gap-3 pt-2">
-              {step === 2 ? (
+              {step > 1 ? (
                 <button
                   type="button"
-                  onClick={() => setStep(1)}
+                  onClick={() => setStep(step === 3 ? 2 : 1)}
                   className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-white border border-[#FCE4EC] text-xs font-medium text-[#29232A] hover:border-[#F8A8C5]"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
@@ -1566,6 +2203,18 @@ export function CheckoutModal({
               )}
 
               {step === 1 && (
+                <button
+                  type="button"
+                  disabled={uploadingFbProof || fbCheckingSavedStatus || !fbProofVerified}
+                  onClick={goToDetailsStep}
+                  className="pink-btn-primary inline-flex items-center gap-2 px-6 py-3 rounded-full text-sm font-medium disabled:opacity-45"
+                >
+                  <span>Continue to Checkout Details</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              )}
+
+              {step === 2 && (
                 <button
                   type="button"
                   onClick={goNextStep}
@@ -1701,10 +2350,10 @@ export function CheckoutModal({
                 </div>
               </div>
 
-              {step === 2 && (
+              {step === 3 && (
                 <button
                   type="submit"
-                  disabled={submitting || uploadingDesign || uploadingReceipt || validatingPromo}
+                  disabled={submitting || uploadingDesign || uploadingReceipt || validatingPromo || !fbProofVerified}
                   className="w-full py-3.5 px-6 rounded-full pink-btn-primary disabled:opacity-50 text-sm font-medium flex items-center justify-center gap-2"
                 >
                   <Lock className="w-4 h-4" />

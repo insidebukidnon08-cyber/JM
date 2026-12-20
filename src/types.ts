@@ -205,6 +205,9 @@ export interface OrderRecord {
   promoCode?: string;
   promoRedemptionId?: string;
   fbFollowConfirmed?: boolean;
+  fbProofUrl?: string;
+  fbProofFileName?: string;
+  fbProofMimeType?: string;
   deliveryFee: number;
   deliveryFeeConfirmed?: boolean;
   totalAmount: number;
@@ -342,6 +345,11 @@ export interface CustomerProfile {
   email: string;
   phone?: string;
   address?: string;
+  fbFollowVerified?: boolean;
+  fbProofUrl?: string;
+  fbProofFileName?: string;
+  fbProofMimeType?: string;
+  fbVerifiedAt?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -773,11 +781,29 @@ export interface PromoRedemptionAdminRecord {
   deliveryFee: number;
   finalTotal: number;
   fbFollowConfirmed: boolean;
+  fbProofUrl?: string;
+  fbProofFileName?: string;
+  fbProofMimeType?: string;
   fbVerificationStatus: 'PENDING' | 'VERIFIED' | 'REJECTED';
   redeemedAt: string;
   verifiedBy?: string;
   verifiedAt?: string;
   adminNote?: string;
+}
+
+export interface RestrictedUserRecord {
+  id: string;
+  userId: string;
+  email?: string;
+  customerName?: string;
+  reason: string;
+  promoCode?: string;
+  orderCode?: string;
+  fbProofUrl?: string;
+  active: boolean;
+  restrictedBy?: string;
+  restrictedAt: string;
+  updatedAt: string;
 }
 
 export interface PromoStatsSummary {

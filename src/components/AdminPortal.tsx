@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  Ban,
   BarChart3,
   Bell,
   Boxes,
@@ -9,6 +10,7 @@ import {
   CreditCard,
   Download,
   ExternalLink,
+  Eye,
   FileImage,
   Gift,
   History,
@@ -30,6 +32,7 @@ import {
   Tag,
   Trash2,
   Upload,
+  UserCheck,
   UserCog,
   Users,
   X,
@@ -65,12 +68,14 @@ import {
   fetchProducts,
   fetchPromosAdminFirestore,
   fetchProofHistory,
+  fetchRestrictedUsersAdmin,
   fetchStaffAccountsAdmin,
   formatFirestoreDate,
   formatPhp,
   getAdminPasscodeStatusFirestore,
   getCurrentStaffAccess,
   rejectOrderPaymentAdmin,
+  restrictUserAdmin,
   saveBusinessSettingsAdmin,
   saveCategoryAdmin,
   saveExperienceSettingsAdmin,
@@ -82,6 +87,7 @@ import {
   toDateObj,
   toDateTimeLocalInputValue,
   togglePromoActiveAdminFirestore,
+  unrestrictUserAdmin,
   updateOrderStatusAdmin,
   uploadOrderDraftAdmin,
   verifyAdminPasscodeFirestore,
@@ -121,6 +127,7 @@ import {
   type PromoStatsSummary,
   type PromotionAdminRecord,
   type ProofHistoryEntry,
+  type RestrictedUserRecord,
   type SeasonalTheme,
   type StaffAccount,
 } from '../types';
@@ -308,6 +315,10 @@ export function AdminPortal({
   const [savingPromo, setSavingPromo] = useState(false);
   const [promoModalError, setPromoModalError] = useState('');
   const [verifyingRedemptionId, setVerifyingRedemptionId] = useState<string | null>(null);
+  const [restrictedUsers, setRestrictedUsers] = useState<RestrictedUserRecord[]>([]);
+  const [viewingFbProof, setViewingFbProof] = useState<PromoRedemptionAdminRecord | null>(null);
+  const [viewingBannedProof, setViewingBannedProof] = useState<RestrictedUserRecord | null>(null);
+  const [processingBanUserId, setProcessingBanUserId] = useState<string | null>(null);
 
   useEffect(() => {
     setSettingsForm(settings);
@@ -521,10 +532,14 @@ export function AdminPortal({
         // ledger endpoint unavailable
       }
       try {
-        const promoData = await fetchPromosAdminFirestore();
+        const [promoData, restrictedList] = await Promise.all([
+          fetchPromosAdminFirestore(),
+          fetchRestrictedUsersAdmin().catch(() => [] as RestrictedUserRecord[]),
+        ]);
         setPromotions(promoData.promotions);
         setPromoRedemptions(promoData.redemptions);
         setPromoStats(promoData.stats);
+        setRestrictedUsers(restrictedList);
       } catch (err) {
         console.warn('Unable to load promotions from Firestore:', err);
       }
@@ -1237,6 +1252,90 @@ export function AdminPortal({
       );
     } finally {
       setVerifyingRedemptionId(null);
+    }
+  };
+
+  const handleBanRedemptionUser = async (redemption: PromoRedemptionAdminRecord) => {
+    if (!redemption.userId) return;
+    if (user?.uid && redemption.userId === user.uid) {
+      setActionError('You cannot ban your own signed-in admin account.');
+      return;
+    }
+    setActionError('');
+    setProcessingBanUserId(redemption.userId);
+    try {
+      await Promise.all([
+        verifyPromoRedemptionFbAdminFirestore({
+          redemptionId: redemption.id,
+          status: 'REJECTED',
+          adminEmail: user?.email || 'admin',
+          adminNote: "Rejected & user restricted for not following JM's Facebook Page.",
+        }),
+        restrictUserAdmin({
+          userId: redemption.userId,
+          email: redemption.customerEmail,
+          customerName: redemption.customerName,
+          reason:
+            "Did not follow JM's Layout and Printing Services on Facebook or submitted invalid follow proof.",
+          promoCode: redemption.promoCode,
+          orderCode: redemption.orderCode,
+          adminEmail: user?.email || 'admin',
+        }),
+      ]);
+      await loadAdminData();
+      setViewingFbProof((curr) => (curr?.id === redemption.id ? null : curr));
+      setActionMsg(
+        `${redemption.customerName} (${redemption.customerEmail}) has been restricted/banned from using the site.`,
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to restrict customer account.');
+    } finally {
+      setProcessingBanUserId(null);
+    }
+  };
+
+  const handleUnbanUser = async (record: RestrictedUserRecord) => {
+    setActionError('');
+    setProcessingBanUserId(record.userId);
+    try {
+      await Promise.all([
+        unrestrictUserAdmin(record.userId),
+        authFetch('/api/admin/unban-user', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: record.userId }),
+        }).catch(() => null),
+      ]);
+      await loadAdminData();
+      setActionMsg(
+        `Restored site access for ${record.customerName || record.email || record.userId}.`,
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to restore customer access.');
+    } finally {
+      setProcessingBanUserId(null);
+    }
+  };
+
+  const handleRebanUser = async (record: RestrictedUserRecord) => {
+    setActionError('');
+    setProcessingBanUserId(record.userId);
+    try {
+      await restrictUserAdmin({
+        userId: record.userId,
+        email: record.email,
+        customerName: record.customerName,
+        reason: record.reason,
+        promoCode: record.promoCode,
+        orderCode: record.orderCode,
+        adminEmail: user?.email || 'admin',
+      });
+      await loadAdminData();
+      setActionMsg(`Re-restricted access for ${record.customerName || record.email || record.userId}.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to restrict user.');
+    } finally {
+      setProcessingBanUserId(null);
     }
   };
 
@@ -2345,6 +2444,7 @@ export function AdminPortal({
                         <img
                           src={selectedOrder.receiptUrl}
                           alt="Uploaded payment receipt"
+                          referrerPolicy="no-referrer"
                           className="max-h-56 rounded-xl border border-[#FCE4EC] bg-white object-contain"
                         />
                       )}
@@ -2368,6 +2468,31 @@ export function AdminPortal({
                           </button>
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {selectedOrder.fbProofUrl && (
+                    <div className="p-4 rounded-2xl bg-emerald-50/60 border border-emerald-200 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-emerald-900">
+                          Auto-Verified Facebook Follow Proof ({selectedOrder.fbProofFileName || 'Screenshot'})
+                        </span>
+                        <a
+                          href={selectedOrder.fbProofUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-emerald-700 font-semibold hover:underline"
+                        >
+                          <span>Open Screenshot</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                      <img
+                        src={selectedOrder.fbProofUrl}
+                        alt="Verified Facebook follow screenshot"
+                        referrerPolicy="no-referrer"
+                        className="max-h-44 rounded-xl border border-emerald-200 bg-white object-contain"
+                      />
                     </div>
                   )}
 
@@ -3922,7 +4047,7 @@ export function AdminPortal({
               )}
             </div>
 
-            {/* Customers Using Promo Codes & Manual Facebook Follow Verification */}
+            {/* Customers Using Promo Codes & Facebook Follow Proof Verification */}
             <div className="pink-card rounded-[24px] overflow-hidden">
               <div className="px-6 py-4 border-b border-[#FCE4EC] flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -3930,7 +4055,7 @@ export function AdminPortal({
                     Customers Using Promo Codes ({promoRedemptions.length})
                   </h3>
                   <p className="text-xs text-[#89818A]">
-                    Verify customers&apos; Facebook Page follow status manually after checking your Facebook followers list.
+                    Inspect each customer&apos;s uploaded Facebook follow screenshot proof, verify follow status, or ban accounts that did not follow.
                   </p>
                 </div>
               </div>
@@ -3943,75 +4068,118 @@ export function AdminPortal({
                       <th className="px-4 py-3 font-semibold">Promo Code</th>
                       <th className="px-4 py-3 font-semibold text-right">Discount</th>
                       <th className="px-4 py-3 font-semibold text-right">Final Total</th>
+                      <th className="px-4 py-3 font-semibold">Proof Screenshot</th>
                       <th className="px-4 py-3 font-semibold">FB Follow Status</th>
-                      <th className="px-4 py-3 font-semibold text-right">Manual Verification</th>
+                      <th className="px-4 py-3 font-semibold text-right">Verification &amp; Moderation</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#FCE4EC]/70">
-                    {promoRedemptions.map((red) => (
-                      <tr key={red.id} className="hover:bg-[#FCE4EC]/20">
-                        <td className="px-4 py-3">
-                          <p className="font-mono font-semibold text-[#F43F78]">{red.orderCode}</p>
-                          <p className="text-[11px] text-[#89818A]">
-                            {formatFirestoreDate(red.redeemedAt)}
-                          </p>
-                        </td>
-                        <td className="px-4 py-3">
-                          <p className="font-semibold text-[#29232A]">{red.customerName}</p>
-                          <p className="text-[#89818A]">{red.customerEmail}</p>
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className="px-2.5 py-0.5 rounded-full bg-[#FCE4EC] text-[#F43F78] font-mono font-semibold">
-                            {red.promoCode}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono font-semibold text-emerald-700">
-                          -{formatPhp(red.discountAmount)}
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono font-semibold text-[#29232A]">
-                          {formatPhp(red.finalTotal)}
-                        </td>
-                        <td className="px-4 py-3">
-                          <span
-                            className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
-                              red.fbVerificationStatus === 'VERIFIED'
-                                ? 'bg-emerald-100 text-emerald-700'
-                                : red.fbVerificationStatus === 'REJECTED'
-                                  ? 'bg-red-100 text-red-700'
-                                  : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {red.fbVerificationStatus}
-                          </span>
-                          <p className="text-[10px] text-[#89818A] mt-0.5">
-                            Self-confirmed: {red.fbFollowConfirmed ? 'Yes' : 'No'}
-                          </p>
-                        </td>
-                        <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
-                          <button
-                            type="button"
-                            disabled={verifyingRedemptionId === red.id}
-                            onClick={() => handleVerifyFbFollow(red, 'VERIFIED')}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700 disabled:opacity-50"
-                          >
-                            <CheckCircle2 className="w-3 h-3" />
-                            <span>Verify Follow</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={verifyingRedemptionId === red.id}
-                            onClick={() => handleVerifyFbFollow(red, 'REJECTED')}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-red-200 bg-white text-red-700 text-[11px] font-semibold hover:bg-red-50 disabled:opacity-50"
-                          >
-                            <XCircle className="w-3 h-3" />
-                            <span>Reject</span>
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {promoRedemptions.map((red) => {
+                      const isBanned = restrictedUsers.some(
+                        (r) => r.active && r.userId === red.userId,
+                      );
+                      return (
+                        <tr key={red.id} className="hover:bg-[#FCE4EC]/20">
+                          <td className="px-4 py-3">
+                            <p className="font-mono font-semibold text-[#F43F78]">{red.orderCode}</p>
+                            <p className="text-[11px] text-[#89818A]">
+                              {formatFirestoreDate(red.redeemedAt)}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="font-semibold text-[#29232A]">{red.customerName}</p>
+                              {isBanned && (
+                                <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[10px] font-bold">
+                                  RESTRICTED
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[#89818A]">{red.customerEmail}</p>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="px-2.5 py-0.5 rounded-full bg-[#FCE4EC] text-[#F43F78] font-mono font-semibold">
+                              {red.promoCode}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono font-semibold text-emerald-700">
+                            -{formatPhp(red.discountAmount)}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono font-semibold text-[#29232A]">
+                            {formatPhp(red.finalTotal)}
+                          </td>
+                          <td className="px-4 py-3">
+                            {red.fbProofUrl ? (
+                              <button
+                                type="button"
+                                onClick={() => setViewingFbProof(red)}
+                                className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-[#F8A8C5] bg-white hover:bg-[#FCE4EC]/40 text-[11px] font-semibold text-[#F43F78]"
+                              >
+                                <img
+                                  src={red.fbProofUrl}
+                                  alt="Follow proof"
+                                  referrerPolicy="no-referrer"
+                                  className="w-7 h-7 rounded-md object-cover border border-[#FCE4EC]"
+                                />
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>View Proof</span>
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-[#89818A] italic">No screenshot</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
+                                red.fbVerificationStatus === 'VERIFIED'
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : red.fbVerificationStatus === 'REJECTED'
+                                    ? 'bg-red-100 text-red-700'
+                                    : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {red.fbVerificationStatus}
+                            </span>
+                            <p className="text-[10px] text-[#89818A] mt-0.5">
+                              Self-confirmed: {red.fbFollowConfirmed ? 'Yes' : 'No'}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                            <button
+                              type="button"
+                              disabled={verifyingRedemptionId === red.id}
+                              onClick={() => handleVerifyFbFollow(red, 'VERIFIED')}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>Verify Follow</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={verifyingRedemptionId === red.id}
+                              onClick={() => handleVerifyFbFollow(red, 'REJECTED')}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-red-200 bg-white text-red-700 text-[11px] font-semibold hover:bg-red-50 disabled:opacity-50"
+                            >
+                              <XCircle className="w-3 h-3" />
+                              <span>Reject</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={processingBanUserId === red.userId || isBanned}
+                              onClick={() => handleBanRedemptionUser(red)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-red-600 text-white text-[11px] font-semibold hover:bg-red-700 disabled:opacity-45"
+                              title="Reject promo and restrict/ban this customer from the site"
+                            >
+                              <Ban className="w-3 h-3" />
+                              <span>{isBanned ? 'Banned' : 'Reject & Ban'}</span>
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                     {promoRedemptions.length === 0 && (
                       <tr>
-                        <td colSpan={7} className="px-4 py-10 text-center text-[#89818A]">
+                        <td colSpan={8} className="px-4 py-10 text-center text-[#89818A]">
                           No promo code redemptions recorded yet.
                         </td>
                       </tr>
@@ -4020,6 +4188,272 @@ export function AdminPortal({
                 </table>
               </div>
             </div>
+
+            {/* Restricted / Banned Users Management */}
+            <div className="pink-card rounded-[24px] overflow-hidden">
+              <div className="px-6 py-4 border-b border-[#FCE4EC] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <ShieldAlert className="w-4 h-4 text-red-600" />
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#29232A]">
+                      Restricted &amp; Banned Users ({restrictedUsers.filter((r) => r.active).length} active)
+                    </h3>
+                    <p className="text-xs text-[#89818A]">
+                      Customers banned for failing to follow JM&apos;s Facebook Page are blocked from ordering or accessing the storefront until unbanned.
+                    </p>
+                  </div>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#FFF9FC] border-b border-[#FCE4EC] text-[#89818A] uppercase">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Customer</th>
+                      <th className="px-4 py-3 font-semibold">Reason / Source</th>
+                      <th className="px-4 py-3 font-semibold">Screenshot Proof</th>
+                      <th className="px-4 py-3 font-semibold">Order / Promo</th>
+                      <th className="px-4 py-3 font-semibold">Status</th>
+                      <th className="px-4 py-3 font-semibold">Updated</th>
+                      <th className="px-4 py-3 font-semibold text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#FCE4EC]/70">
+                    {restrictedUsers.map((rec) => (
+                      <tr key={rec.id} className="hover:bg-[#FCE4EC]/20">
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-[#29232A]">
+                            {rec.customerName || 'Customer'}
+                          </p>
+                          <p className="text-[#89818A]">{rec.email || rec.userId}</p>
+                        </td>
+                        <td className="px-4 py-3 max-w-xs text-[#29232A] space-y-1">
+                          <p>{rec.reason}</p>
+                          {rec.restrictedBy === 'AUTO_AI_CHECK' && (
+                            <span className="inline-block px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                              AUTO CHECK BAN
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          {rec.fbProofUrl ? (
+                            <button
+                              type="button"
+                              onClick={() => setViewingBannedProof(rec)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-[#F8A8C5] text-[11px] font-semibold text-[#F43F78] hover:bg-[#FCE4EC]/40"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>View Wrong Proof</span>
+                            </button>
+                          ) : (
+                            <span className="text-[#89818A]">—</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-[11px] text-[#5E5660]">
+                          {rec.orderCode || '—'} {rec.promoCode ? `· ${rec.promoCode}` : ''}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              rec.active
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-emerald-100 text-emerald-700'
+                            }`}
+                          >
+                            {rec.active ? 'BANNED / RESTRICTED' : 'UNBANNED'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-[11px] text-[#89818A]">
+                          {formatFirestoreDate(rec.updatedAt)}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          {rec.active ? (
+                            <button
+                              type="button"
+                              disabled={processingBanUserId === rec.userId}
+                              onClick={() => handleUnbanUser(rec)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              <UserCheck className="w-3 h-3" />
+                              <span>Unban / Allow Access</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={processingBanUserId === rec.userId}
+                              onClick={() => handleRebanUser(rec)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full border border-red-200 bg-white text-red-700 text-[11px] font-semibold hover:bg-red-50 disabled:opacity-50"
+                            >
+                              <Ban className="w-3 h-3" />
+                              <span>Re-ban</span>
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                    {restrictedUsers.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-8 text-center text-[#89818A]">
+                          No restricted or banned users recorded.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {viewingBannedProof && viewingBannedProof.fbProofUrl && (
+              <div
+                className="fixed inset-0 z-50 bg-[#29232A]/65 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+                role="dialog"
+                aria-modal="true"
+              >
+                <div className="bg-white border border-[#FCE4EC] rounded-[28px] max-w-2xl w-full p-5 sm:p-6 space-y-4 shadow-2xl my-auto">
+                  <div className="flex items-start justify-between gap-3 border-b border-[#FCE4EC] pb-3">
+                    <div>
+                      <p className="text-xs font-semibold text-red-600">
+                        Auto-Ban Trigger Screenshot · {viewingBannedProof.restrictedBy || 'Admin'}
+                      </p>
+                      <h3 className="text-base font-bold text-[#29232A]">
+                        {viewingBannedProof.customerName || 'Customer'} ({viewingBannedProof.email || viewingBannedProof.userId})
+                      </h3>
+                      <p className="text-[11px] text-[#5E5660] mt-0.5">{viewingBannedProof.reason}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setViewingBannedProof(null)}
+                      className="p-2 rounded-full hover:bg-[#FCE4EC]/50"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
+
+                  <div className="rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] p-3 flex items-center justify-center max-h-[60vh] overflow-auto">
+                    <img
+                      src={viewingBannedProof.fbProofUrl}
+                      alt={`Banned proof screenshot from ${viewingBannedProof.customerName || viewingBannedProof.email}`}
+                      referrerPolicy="no-referrer"
+                      className="max-h-[55vh] w-auto rounded-xl object-contain"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#FCE4EC]">
+                    <a
+                      href={viewingBannedProof.fbProofUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F43F78] hover:underline"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Open Full Image</span>
+                    </a>
+                    {viewingBannedProof.active && (
+                      <button
+                        type="button"
+                        disabled={processingBanUserId === viewingBannedProof.userId}
+                        onClick={() => {
+                          void handleUnbanUser(viewingBannedProof);
+                          setViewingBannedProof(null);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        <UserCheck className="w-3.5 h-3.5" />
+                        <span>Unban / Allow Access</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Facebook Follow Proof Screenshot Lightbox Modal */}
+            {viewingFbProof && viewingFbProof.fbProofUrl && (
+              <div
+                className="fixed inset-0 z-50 bg-[#29232A]/65 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+                role="dialog"
+                aria-modal="true"
+              >
+                <div className="bg-white border border-[#FCE4EC] rounded-[28px] max-w-2xl w-full p-5 sm:p-6 space-y-4 shadow-2xl my-auto">
+                  <div className="flex items-start justify-between gap-3 border-b border-[#FCE4EC] pb-3">
+                    <div>
+                      <p className="text-xs font-semibold text-[#F43F78]">
+                        Facebook Follow Proof Screenshot · {viewingFbProof.orderCode}
+                      </p>
+                      <h3 className="text-base font-bold text-[#29232A]">
+                        {viewingFbProof.customerName} ({viewingFbProof.customerEmail})
+                      </h3>
+                      <p className="text-[11px] text-[#89818A]">
+                        Promo: <span className="font-mono font-semibold">{viewingFbProof.promoCode}</span> ·{' '}
+                        {viewingFbProof.fbProofFileName || 'Screenshot proof'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setViewingFbProof(null)}
+                      className="p-2 rounded-full hover:bg-[#FCE4EC]/50"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                  </div>
+
+                  <div className="rounded-2xl bg-[#FFF9FC] border border-[#FCE4EC] p-3 flex items-center justify-center max-h-[60vh] overflow-auto">
+                    <img
+                      src={viewingFbProof.fbProofUrl}
+                      alt={`Facebook follow proof from ${viewingFbProof.customerName}`}
+                      referrerPolicy="no-referrer"
+                      className="max-h-[55vh] w-auto rounded-xl object-contain"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#FCE4EC]">
+                    <a
+                      href={viewingFbProof.fbProofUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F43F78] hover:underline"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Open Full Image</span>
+                    </a>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={verifyingRedemptionId === viewingFbProof.id}
+                        onClick={() => {
+                          void handleVerifyFbFollow(viewingFbProof, 'VERIFIED');
+                          setViewingFbProof(null);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Verify Follow</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={verifyingRedemptionId === viewingFbProof.id}
+                        onClick={() => {
+                          void handleVerifyFbFollow(viewingFbProof, 'REJECTED');
+                          setViewingFbProof(null);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-red-200 bg-white text-red-700 text-xs font-semibold hover:bg-red-50 disabled:opacity-50"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>Reject Only</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={processingBanUserId === viewingFbProof.userId}
+                        onClick={() => void handleBanRedemptionUser(viewingFbProof)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                        <span>Reject &amp; Ban User</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {editingPromo && (
               <div className="fixed inset-0 z-50 bg-[#29232A]/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
@@ -4261,6 +4695,7 @@ export function AdminPortal({
                       <th className="px-4 py-3 font-semibold">Customer Name</th>
                       <th className="px-4 py-3 font-semibold">Email</th>
                       <th className="px-4 py-3 font-semibold">Phone</th>
+                      <th className="px-4 py-3 font-semibold">FB Follow</th>
                       <th className="px-4 py-3 font-semibold text-right">Orders</th>
                       <th className="px-4 py-3 font-semibold text-right">Lifetime Spend</th>
                       <th className="px-4 py-3 font-semibold text-right">History</th>
@@ -4279,6 +4714,16 @@ export function AdminPortal({
                           </td>
                           <td className="px-4 py-3 text-[#89818A]">{cust.email}</td>
                           <td className="px-4 py-3 text-[#89818A]">{cust.phone || '—'}</td>
+                          <td className="px-4 py-3">
+                            {cust.fbFollowVerified ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>Verified Once</span>
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-[#89818A]">Not yet</span>
+                            )}
+                          </td>
                           <td className="px-4 py-3 text-right font-mono tabular-nums">
                             {custOrders.length}
                           </td>
@@ -4299,7 +4744,7 @@ export function AdminPortal({
                     })}
                     {customers.length === 0 && (
                       <tr>
-                        <td colSpan={6} className="px-4 py-10 text-center text-[#89818A]">
+                        <td colSpan={7} className="px-4 py-10 text-center text-[#89818A]">
                           No registered customers yet.
                         </td>
                       </tr>

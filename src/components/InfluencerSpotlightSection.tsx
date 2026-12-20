@@ -21,7 +21,7 @@ export function InfluencerSpotlightSection({
     <section
       id="featured-influencer"
       aria-labelledby="featured-influencer-heading"
-      className="relative overflow-hidden py-16 sm:py-24 bg-linear-to-b from-[#FFF9FC] via-[#FCE4EC]/35 to-[#FFF9FC] border-b border-[#FCE4EC]"
+      className="relative overflow-hidden scroll-mt-20 py-16 sm:py-24 bg-linear-to-b from-[#FFF9FC] via-[#FCE4EC]/35 to-[#FFF9FC] border-b border-[#FCE4EC]"
     >
       {/* Subtle Studio Glow */}
       <div

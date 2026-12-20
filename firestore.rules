@@ -40,7 +40,7 @@ service cloud.firestore {
 
     function isOwnerAdmin() {
       return isVerifiedUser() && (
-        (hasEmailToken() && request.auth.token.email.lower() == 'mjay63510@gmail.com') ||
+        (hasEmailToken() && request.auth.token.email_verified == true && request.auth.token.email.lower() in ['mjay63510@gmail.com', 'insidebukidnon08@gmail.com']) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -62,18 +62,36 @@ service cloud.firestore {
       );
     }
 
+    function isNotRestricted() {
+      return isAdmin() || (
+        isSignedIn() && (
+          !exists(/databases/$(database)/documents/restricted_users/$(request.auth.uid)) ||
+          get(/databases/$(database)/documents/restricted_users/$(request.auth.uid)).data.active != true
+        )
+      );
+    }
+
     function isValidStringList(val, maxItems) {
       return val is list && val.size() <= maxItems && (val.size() == 0 || val[0] is string);
     }
 
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'fullName', 'email', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'fullName', 'email', 'phone', 'address', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'fullName', 'email', 'phone', 'address',
+          'fbFollowVerified', 'fbProofUrl', 'fbProofFileName', 'fbProofMimeType', 'fbVerifiedAt',
+          'createdAt', 'updatedAt'
+        ])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40))
         && (!('address' in data) || (data.address is string && data.address.size() <= 300))
+        && (!('fbFollowVerified' in data) || data.fbFollowVerified is bool)
+        && (!('fbProofUrl' in data) || (data.fbProofUrl is string && data.fbProofUrl.size() <= 500 && (data.fbProofUrl == '' || data.fbProofUrl.matches('^/api/uploads/fbproof_[a-zA-Z0-9_.-]+$'))))
+        && (!('fbProofFileName' in data) || (data.fbProofFileName is string && data.fbProofFileName.size() <= 200))
+        && (!('fbProofMimeType' in data) || (data.fbProofMimeType is string && data.fbProofMimeType.size() <= 120))
+        && (!('fbVerifiedAt' in data) || data.fbVerifiedAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -146,7 +164,8 @@ service cloud.firestore {
           'bulkDiscountAmount', 'bulkDiscountPercent',
           'customPriceOverride', 'customPriceReason', 'customPriceAdjustedBy', 'customPriceAdjustedAt',
           'discountAmount', 'promoCode', 'promoRedemptionId',
-          'fbFollowConfirmed', 'deliveryFee', 'deliveryFeeConfirmed', 'totalAmount',
+          'fbFollowConfirmed', 'fbProofUrl', 'fbProofFileName', 'fbProofMimeType',
+          'deliveryFee', 'deliveryFeeConfirmed', 'totalAmount',
           'itemCount', 'generalFiles', 'receiptUrl', 'receiptFileName', 'receiptMimeType', 'paymentVerifiedNote', 'customerNotification',
           'draftUrl', 'draftFileName', 'draftMimeType', 'draftUploadedAt', 'proofVersion',
           'layoutApprovalStatus', 'layoutAdminNote', 'layoutRevisionNote', 'layoutRespondedAt',
@@ -185,6 +204,9 @@ service cloud.firestore {
         && (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 40))
         && (!('promoRedemptionId' in data) || (data.promoRedemptionId is string && data.promoRedemptionId.size() <= 128))
         && (!('fbFollowConfirmed' in data) || data.fbFollowConfirmed is bool)
+        && (!('fbProofUrl' in data) || (data.fbProofUrl is string && data.fbProofUrl.size() <= 500))
+        && (!('fbProofFileName' in data) || (data.fbProofFileName is string && data.fbProofFileName.size() <= 200))
+        && (!('fbProofMimeType' in data) || (data.fbProofMimeType is string && data.fbProofMimeType.size() <= 120))
         && data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 100000
         && (!('deliveryFeeConfirmed' in data) || data.deliveryFeeConfirmed is bool)
         && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 10000000
@@ -517,7 +539,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'promoId', 'promoCode', 'promoName', 'userId', 'customerName', 'customerEmail',
           'orderCode', 'subtotal', 'discountAmount', 'deliveryFee', 'finalTotal',
-          'fbFollowConfirmed', 'fbVerificationStatus', 'redeemedAt',
+          'fbFollowConfirmed', 'fbProofUrl', 'fbProofFileName', 'fbProofMimeType',
+          'fbVerificationStatus', 'redeemedAt',
           'verifiedBy', 'verifiedAt', 'adminNote'
         ])
         && data.promoId is string && data.promoId.size() >= 1 && data.promoId.size() <= 64
@@ -532,6 +555,9 @@ service cloud.firestore {
         && data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 100000
         && data.finalTotal is number && data.finalTotal >= 0 && data.finalTotal <= 10000000
         && data.fbFollowConfirmed is bool
+        && (!('fbProofUrl' in data) || (data.fbProofUrl is string && data.fbProofUrl.size() <= 500))
+        && (!('fbProofFileName' in data) || (data.fbProofFileName is string && data.fbProofFileName.size() <= 200))
+        && (!('fbProofMimeType' in data) || (data.fbProofMimeType is string && data.fbProofMimeType.size() <= 120))
         && data.fbVerificationStatus in ['PENDING', 'VERIFIED', 'REJECTED']
         && data.redeemedAt is timestamp
         && (!('verifiedBy' in data) || (data.verifiedBy is string && data.verifiedBy.size() <= 160))
@@ -539,17 +565,60 @@ service cloud.firestore {
         && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300));
     }
 
+    function isValidRestrictedUser(data) {
+      return data.keys().hasAll(['userId', 'reason', 'active', 'restrictedAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'userId', 'email', 'customerName', 'reason', 'promoCode', 'orderCode',
+          'fbProofUrl', 'active', 'restrictedBy', 'restrictedAt', 'updatedAt'
+        ])
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 120))
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 300
+        && (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 40))
+        && (!('orderCode' in data) || (data.orderCode is string && data.orderCode.size() <= 32))
+        && (!('fbProofUrl' in data) || (data.fbProofUrl is string && data.fbProofUrl.size() <= 500))
+        && data.active is bool
+        && (!('restrictedBy' in data) || (data.restrictedBy is string && data.restrictedBy.size() <= 160))
+        && data.restrictedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
       allow create: if isValidId(userId) && isVerifiedUser() && isOwner(userId)
         && isValidUser(incoming()) && incoming().uid == request.auth.uid
+        && (!('fbFollowVerified' in incoming()) || (
+          isNotRestricted()
+          && incoming().fbFollowVerified == true
+          && ('fbProofUrl' in incoming()) && incoming().fbProofUrl.matches('^/api/uploads/fbproof_[a-zA-Z0-9_.-]+$')
+          && ('fbVerifiedAt' in incoming()) && incoming().fbVerifiedAt == request.time
+        ))
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(userId) && isVerifiedUser() && isValidUser(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isAdmin() || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'address', 'updatedAt'])));
+        && (
+          isAdmin() || (
+            isOwner(userId) && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'address', 'updatedAt']) ||
+              (
+                isNotRestricted()
+                && existing().get('fbFollowVerified', false) != true
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'fullName', 'phone', 'address',
+                  'fbFollowVerified', 'fbProofUrl', 'fbProofFileName', 'fbProofMimeType', 'fbVerifiedAt',
+                  'updatedAt'
+                ])
+                && incoming().fbFollowVerified == true
+                && ('fbProofUrl' in incoming()) && incoming().fbProofUrl.matches('^/api/uploads/fbproof_[a-zA-Z0-9_.-]+$')
+                && ('fbVerifiedAt' in incoming()) && incoming().fbVerifiedAt == request.time
+              )
+            )
+          )
+        );
       allow delete: if isValidId(userId) && isAdmin();
     }
 
@@ -609,7 +678,7 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow get: if isValidId(orderId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isValidId(orderId) && isVerifiedUser() && isValidOrder(incoming())
+      allow create: if isValidId(orderId) && isVerifiedUser() && isNotRestricted() && isValidOrder(incoming())
         && incoming().userId == request.auth.uid
         && (
           (incoming().orderStatus == 'PENDING' && incoming().paymentStatus == 'UNPAID') ||
@@ -724,7 +793,7 @@ service cloud.firestore {
     match /payments/{paymentId} {
       allow get: if isValidId(paymentId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isValidId(paymentId) && isVerifiedUser() && isValidPayment(incoming())
+      allow create: if isValidId(paymentId) && isVerifiedUser() && isNotRestricted() && isValidPayment(incoming())
         && incoming().userId == request.auth.uid
         && incoming().status in ['UNPAID', 'PENDING VERIFICATION']
         && incoming().createdAt == request.time
@@ -799,7 +868,7 @@ service cloud.firestore {
     match /promo_redemptions/{redemptionId} {
       allow get: if isValidId(redemptionId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isValidId(redemptionId) && isVerifiedUser() && isValidPromoRedemption(incoming())
+      allow create: if isValidId(redemptionId) && isVerifiedUser() && isNotRestricted() && isValidPromoRedemption(incoming())
         && incoming().userId == request.auth.uid
         && incoming().fbVerificationStatus == 'PENDING'
         && incoming().redeemedAt == request.time
@@ -809,6 +878,40 @@ service cloud.firestore {
         && incoming().promoId == existing().promoId
         && incoming().redeemedAt == existing().redeemedAt;
       allow delete: if isValidId(redemptionId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /restricted_users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isValidRestrictedUser(incoming())
+        && incoming().userId == userId
+        && incoming().restrictedAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isVerifiedUser()
+            && isOwner(userId)
+            && incoming().active == true
+            && ('restrictedBy' in incoming())
+            && incoming().restrictedBy == 'AUTO_AI_CHECK'
+          )
+        );
+      allow update: if isValidId(userId) && isValidRestrictedUser(incoming())
+        && incoming().userId == existing().userId
+        && incoming().restrictedAt == existing().restrictedAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isVerifiedUser()
+            && isOwner(userId)
+            && incoming().active == true
+            && ('restrictedBy' in incoming())
+            && incoming().restrictedBy == 'AUTO_AI_CHECK'
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
     }
 
     match /test/{docId} {

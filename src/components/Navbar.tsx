@@ -19,7 +19,7 @@ import { BUSINESS_LOGO_URL } from '../data/seedCatalog';
 import { signInWithGoogle } from '../lib/firebase';
 import type { BusinessSettings, SeasonalTheme } from '../types';
 
-export type ActiveRoute = 'home' | 'services' | 'about' | 'orders' | 'admin';
+export type ActiveRoute = 'home' | 'services' | 'about' | 'influencers' | 'orders' | 'admin';
 
 export interface ClientNotificationItem {
   id: string;
@@ -85,6 +85,7 @@ export function Navbar({
     { id: 'home', label: 'Home' },
     { id: 'services', label: 'Services' },
     { id: 'about', label: 'About Us' },
+    { id: 'influencers', label: 'Influencer Clients' },
     { id: 'orders', label: 'My Orders' },
     { id: 'admin', label: 'Admin' },
   ];
@@ -206,15 +207,16 @@ export function Navbar({
           </button>
 
           {/* Zone 2: Frosted Glass Nav Pill Group */}
-          <nav className="hidden md:flex items-center gap-1.5 p-1.5 rounded-full glass-nav-track text-sm font-medium">
+          <nav className="hidden md:flex items-center gap-1 lg:gap-1.5 p-1.5 rounded-full glass-nav-track text-xs lg:text-sm font-medium">
             {navItems.map((item) => {
               const isActive = activeRoute === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
+                  title={item.id === 'influencers' ? 'Featured Influencer & Vlogger Clients' : undefined}
                   onClick={() => handleLinkClick(item.id)}
-                  className={`px-3 lg:px-4 py-1.5 rounded-full whitespace-nowrap shrink-0 glass-nav-pill ${
+                  className={`px-2.5 lg:px-3.5 py-1.5 rounded-full whitespace-nowrap shrink-0 glass-nav-pill ${
                     isActive ? 'glass-nav-pill-active' : ''
                   }`}
                 >

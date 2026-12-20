@@ -47,6 +47,7 @@ import type {
   PromoValidationResult,
   ProofHistoryEntry,
   PublicPromoBannerInfo,
+  RestrictedUserRecord,
   StaffAccount,
   UploadedFileMeta,
 } from '../types';
@@ -288,6 +289,11 @@ export async function fetchCustomerProfile(uid: string): Promise<{
   email: string;
   phone?: string;
   address?: string;
+  fbFollowVerified?: boolean;
+  fbProofUrl?: string;
+  fbProofFileName?: string;
+  fbProofMimeType?: string;
+  fbVerifiedAt?: unknown;
 } | null> {
   try {
     const snap = await getDoc(doc(db, 'users', uid));
@@ -298,11 +304,79 @@ export async function fetchCustomerProfile(uid: string): Promise<{
         email: string;
         phone?: string;
         address?: string;
+        fbFollowVerified?: boolean;
+        fbProofUrl?: string;
+        fbProofFileName?: string;
+        fbProofMimeType?: string;
+        fbVerifiedAt?: unknown;
       };
     }
     return null;
   } catch {
     return null;
+  }
+}
+
+export async function markCustomerFbFollowVerified(params: {
+  uid: string;
+  fullName: string;
+  email: string;
+  file: UploadedFileMeta;
+}): Promise<void> {
+  const ref = doc(db, 'users', params.uid);
+  const safeUrl = params.file.fileUrl.trim().slice(0, 500);
+  if (!safeUrl.startsWith('/api/uploads/fbproof_')) return;
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      const data = existing.data() as { fbFollowVerified?: boolean };
+      if (data?.fbFollowVerified === true) {
+        return;
+      }
+      await updateDoc(ref, {
+        fbFollowVerified: true,
+        fbProofUrl: safeUrl,
+        fbProofFileName: params.file.fileName.trim().slice(0, 200),
+        fbProofMimeType: params.file.mimeType.trim().slice(0, 120),
+        fbVerifiedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        uid: params.uid,
+        fullName: params.fullName.trim().slice(0, 120) || 'Customer',
+        email: params.email.trim().slice(0, 160),
+        phone: '',
+        address: '',
+        fbFollowVerified: true,
+        fbProofUrl: safeUrl,
+        fbProofFileName: params.file.fileName.trim().slice(0, 200),
+        fbProofMimeType: params.file.mimeType.trim().slice(0, 120),
+        fbVerifiedAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    console.warn('Unable to save one-time Facebook follow verification to profile:', err);
+  }
+}
+
+export async function resetOwnAdminFbFollowTestFirestore(uid: string): Promise<void> {
+  const ref = doc(db, 'users', uid);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        fbFollowVerified: false,
+        fbProofUrl: '',
+        fbProofFileName: '',
+        fbProofMimeType: '',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    console.warn('Unable to reset admin test follow verification:', err);
   }
 }
 
@@ -329,6 +403,7 @@ export async function createPrintOrder(params: {
   promoCode?: string;
   promoRedemptionId?: string;
   fbFollowConfirmed?: boolean;
+  fbProofFile?: UploadedFileMeta | null;
   deliveryFee: number;
   deliveryFeeConfirmed: boolean;
   totalAmount: number;
@@ -417,6 +492,13 @@ export async function createPrintOrder(params: {
       : {}),
     ...(typeof params.fbFollowConfirmed === 'boolean'
       ? { fbFollowConfirmed: params.fbFollowConfirmed }
+      : {}),
+    ...(params.fbProofFile?.fileUrl
+      ? {
+          fbProofUrl: params.fbProofFile.fileUrl.slice(0, 500),
+          fbProofFileName: params.fbProofFile.fileName.slice(0, 200),
+          fbProofMimeType: params.fbProofFile.mimeType.slice(0, 120),
+        }
       : {}),
     deliveryFee: Number(params.deliveryFee),
     deliveryFeeConfirmed: Boolean(params.deliveryFeeConfirmed),
@@ -729,7 +811,7 @@ export async function getCurrentStaffAccess(
   email: string | null | undefined,
 ): Promise<ResolvedAdminAccess> {
   const lowerEmail = email?.trim().toLowerCase() || '';
-  if (lowerEmail === 'mjay63510@gmail.com') {
+  if (lowerEmail === 'mjay63510@gmail.com' || lowerEmail === 'insidebukidnon08@gmail.com') {
     return { allowed: true, isOwner: true, role: 'OWNER', permissions: ['*'] };
   }
   try {
@@ -1781,6 +1863,9 @@ function mapRedemptionDoc(id: string, data: Record<string, unknown>): PromoRedem
     deliveryFee: Number(data.deliveryFee ?? 0),
     finalTotal: Number(data.finalTotal ?? 0),
     fbFollowConfirmed: Boolean(data.fbFollowConfirmed),
+    ...(data.fbProofUrl ? { fbProofUrl: String(data.fbProofUrl) } : {}),
+    ...(data.fbProofFileName ? { fbProofFileName: String(data.fbProofFileName) } : {}),
+    ...(data.fbProofMimeType ? { fbProofMimeType: String(data.fbProofMimeType) } : {}),
     fbVerificationStatus:
       data.fbVerificationStatus === 'VERIFIED' || data.fbVerificationStatus === 'REJECTED'
         ? data.fbVerificationStatus
@@ -2052,6 +2137,7 @@ export async function validatePromoCodeFirestore(params: {
   subtotal: number;
   deliveryFee: number;
   fbFollowConfirmed: boolean;
+  fbProofUrl?: string;
 }): Promise<PromoValidationResult> {
   const cleanCode = sanitizePromoCode(params.code);
   if (!cleanCode || cleanCode.length < 2) {
@@ -2072,6 +2158,13 @@ export async function validatePromoCodeFirestore(params: {
     return {
       valid: false,
       error: "Please confirm that you are following JM's Layout and Printing Services on Facebook.",
+    };
+  }
+  if (promo.requiresFbFollow && !String(params.fbProofUrl || '').trim()) {
+    return {
+      valid: false,
+      error:
+        "Please upload a screenshot proving that you follow JM's Layout and Printing Services on Facebook before claiming the promo discount.",
     };
   }
   if (params.subtotal < promo.minOrderAmount) {
@@ -2120,6 +2213,9 @@ export async function redeemPromoCodeFirestore(params: {
   subtotal: number;
   deliveryFee: number;
   fbFollowConfirmed: boolean;
+  fbProofUrl?: string;
+  fbProofFileName?: string;
+  fbProofMimeType?: string;
 }): Promise<{ redemptionId: string; discountAmount: number; finalTotal: number; promoCode: string }> {
   const check = await validatePromoCodeFirestore({
     code: params.code,
@@ -2127,6 +2223,7 @@ export async function redeemPromoCodeFirestore(params: {
     subtotal: params.subtotal,
     deliveryFee: params.deliveryFee,
     fbFollowConfirmed: params.fbFollowConfirmed,
+    fbProofUrl: params.fbProofUrl,
   });
   if (!check.valid || !check.promoCode) {
     throw new Error(check.error || 'Promo code is not valid.');
@@ -2140,6 +2237,9 @@ export async function redeemPromoCodeFirestore(params: {
 
   const discountAmount = Number(check.discountAmount || 0);
   const finalTotal = Number(check.finalTotal || 0);
+  const cleanProofUrl = String(params.fbProofUrl || '').trim().slice(0, 500);
+  const cleanProofName = String(params.fbProofFileName || '').trim().slice(0, 200);
+  const cleanProofMime = String(params.fbProofMimeType || '').trim().slice(0, 120);
 
   await setDoc(doc(db, 'promo_redemptions', redemptionId), {
     promoId: check.promoId || check.promoCode,
@@ -2154,6 +2254,9 @@ export async function redeemPromoCodeFirestore(params: {
     deliveryFee: Number(check.deliveryFee || 0),
     finalTotal,
     fbFollowConfirmed: Boolean(params.fbFollowConfirmed),
+    ...(cleanProofUrl ? { fbProofUrl: cleanProofUrl } : {}),
+    ...(cleanProofName ? { fbProofFileName: cleanProofName } : {}),
+    ...(cleanProofMime ? { fbProofMimeType: cleanProofMime } : {}),
     fbVerificationStatus: 'PENDING',
     redeemedAt: serverTimestamp(),
   });
@@ -2263,5 +2366,148 @@ export async function disableAdminPasscodeOwnerFirestore(): Promise<void> {
     handleFirestoreError(err, OperationType.DELETE, 'admin_security/passcode');
   }
 }
+
+// ============================================================
+// Restricted / Banned Users (FB Follow Compliance & Store Access Control)
+// ============================================================
+
+function mapRestrictedUserDoc(id: string, data: Record<string, unknown>): RestrictedUserRecord {
+  return {
+    id,
+    userId: String(data.userId || id),
+    ...(data.email ? { email: String(data.email) } : {}),
+    ...(data.customerName ? { customerName: String(data.customerName) } : {}),
+    reason: String(data.reason || "Did not follow JM's Facebook Page."),
+    ...(data.promoCode ? { promoCode: String(data.promoCode) } : {}),
+    ...(data.orderCode ? { orderCode: String(data.orderCode) } : {}),
+    ...(data.fbProofUrl ? { fbProofUrl: String(data.fbProofUrl) } : {}),
+    active: data.active === true,
+    ...(data.restrictedBy ? { restrictedBy: String(data.restrictedBy) } : {}),
+    restrictedAt: timestampToIso(data.restrictedAt),
+    updatedAt: timestampToIso(data.updatedAt),
+  };
+}
+
+export async function autoBanSelfForWrongFbProofFirestore(params: {
+  userId: string;
+  email?: string;
+  customerName?: string;
+  reason: string;
+  fbProofUrl?: string;
+}): Promise<void> {
+  const uid = String(params.userId || '').trim().slice(0, 128);
+  if (!uid) return;
+  const ref = doc(db, 'restricted_users', uid);
+  try {
+    const existingSnap = await getDoc(ref);
+    const payload = {
+      userId: uid,
+      ...(params.email ? { email: params.email.trim().slice(0, 160) } : {}),
+      ...(params.customerName ? { customerName: params.customerName.trim().slice(0, 120) } : {}),
+      reason: (params.reason || "Wrong Facebook follow screenshot — did not follow JM's Facebook Page.")
+        .trim()
+        .slice(0, 300),
+      ...(params.fbProofUrl ? { fbProofUrl: params.fbProofUrl.trim().slice(0, 500) } : {}),
+      active: true,
+      restrictedBy: 'AUTO_AI_CHECK',
+      updatedAt: serverTimestamp(),
+    };
+    if (existingSnap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        ...payload,
+        restrictedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    console.warn('Unable to persist auto-ban restriction record:', err);
+  }
+}
+
+export function subscribeToMyRestriction(
+  uid: string,
+  onUpdate: (record: RestrictedUserRecord | null) => void,
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'restricted_users', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      const mapped = mapRestrictedUserDoc(snap.id, snap.data() as Record<string, unknown>);
+      onUpdate(mapped.active ? mapped : null);
+    },
+    () => {
+      onUpdate(null);
+    },
+  );
+}
+
+export async function fetchRestrictedUsersAdmin(): Promise<RestrictedUserRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'restricted_users'), orderBy('updatedAt', 'desc'), limit(200)),
+    );
+    return snap.docs.map((d) => mapRestrictedUserDoc(d.id, d.data() as Record<string, unknown>));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'restricted_users');
+  }
+}
+
+export async function restrictUserAdmin(params: {
+  userId: string;
+  email?: string;
+  customerName?: string;
+  reason: string;
+  promoCode?: string;
+  orderCode?: string;
+  fbProofUrl?: string;
+  adminEmail: string;
+}): Promise<void> {
+  const uid = String(params.userId || '').trim().slice(0, 128);
+  if (!uid) throw new Error('Valid user ID is required to restrict this account.');
+  const ref = doc(db, 'restricted_users', uid);
+  try {
+    const existingSnap = await getDoc(ref);
+    const payload = {
+      userId: uid,
+      ...(params.email ? { email: params.email.trim().slice(0, 160) } : {}),
+      ...(params.customerName ? { customerName: params.customerName.trim().slice(0, 120) } : {}),
+      reason: (params.reason || "Did not follow JM's Facebook Page.").trim().slice(0, 300),
+      ...(params.promoCode ? { promoCode: params.promoCode.trim().slice(0, 40) } : {}),
+      ...(params.orderCode ? { orderCode: params.orderCode.trim().slice(0, 32) } : {}),
+      ...(params.fbProofUrl ? { fbProofUrl: params.fbProofUrl.trim().slice(0, 500) } : {}),
+      active: true,
+      restrictedBy: params.adminEmail.trim().slice(0, 160),
+      updatedAt: serverTimestamp(),
+    };
+    if (existingSnap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, {
+        ...payload,
+        restrictedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `restricted_users/${uid}`);
+  }
+}
+
+export async function unrestrictUserAdmin(userId: string): Promise<void> {
+  const uid = String(userId || '').trim().slice(0, 128);
+  if (!uid) return;
+  try {
+    await updateDoc(doc(db, 'restricted_users', uid), {
+      active: false,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `restricted_users/${uid}`);
+  }
+}
+
 
 

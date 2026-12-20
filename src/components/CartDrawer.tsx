@@ -291,7 +291,7 @@ export function CartDrawer({
                 </span>
               </div>
               <p className="text-[11px] text-[#89818A]">
-                Design &amp; rush options, delivery &amp; GCash / MariBank selectable at checkout.
+                Facebook follow screenshot check is automatic and required once per account before checkout.
               </p>
             </div>
 
