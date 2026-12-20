@@ -135,6 +135,7 @@ export function OrderTrackingView({
 
   const handleReuploadReceipt = async (order: OrderRecord, e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !user) return;
     setOrdersError('');
     setOrdersSuccess('');

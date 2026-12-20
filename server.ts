@@ -8,7 +8,7 @@ import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { requireAuth, requireAdmin, PRIMARY_ADMIN_EMAIL, isAdminEmail, type AuthRequest } from './src/middleware/auth.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
 const UPLOADS_DIR = path.resolve(ROOT_DIR, 'uploads');
 const DATA_DIR = path.resolve(ROOT_DIR, 'data');
@@ -816,8 +816,13 @@ async function startServer() {
           },
         });
 
-        const rawJson = interaction.output_text?.trim() || '{}';
-        const analysis = JSON.parse(rawJson) as {
+        const rawText = (interaction.output_text || '').trim();
+        const cleanedJson = rawText
+          .replace(/^```json\s*/i, '')
+          .replace(/^```\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim() || '{}';
+        let analysis: {
           isFacebookScreenshot?: boolean;
           matchesTargetPage?: boolean;
           showsFollowingStatus?: boolean;
@@ -826,6 +831,11 @@ async function startServer() {
           approved?: boolean;
           reason?: string;
         };
+        try {
+          analysis = JSON.parse(cleanedJson);
+        } catch {
+          throw new Error('Verification service returned an unreadable response. Please try again.');
+        }
 
         const verified = Boolean(
           analysis.approved &&
@@ -899,6 +909,39 @@ async function startServer() {
       }
     },
   );
+
+  // Admin: Sync server-side ban record and clear any cached verification
+  app.post('/api/admin/ban-user', requireAdmin, (req: AuthRequest, res) => {
+    const userId = String(req.body?.userId || '').trim();
+    if (!userId) {
+      res.status(400).json({ error: 'userId is required' });
+      return;
+    }
+    const email = String(req.body?.email || '').trim().slice(0, 180);
+    const reason = String(
+      req.body?.reason ||
+        "Your account is restricted for not following JM's Layout and Printing Services on Facebook.",
+    )
+      .trim()
+      .slice(0, 300);
+
+    restrictedUsersStore[userId] = {
+      userId,
+      email,
+      reason,
+      fbProofUrl: restrictedUsersStore[userId]?.fbProofUrl || '',
+      active: true,
+      updatedAt: new Date().toISOString(),
+    };
+    saveRestrictedUsersStore(restrictedUsersStore);
+
+    if (verifiedFollowersStore[userId]) {
+      delete verifiedFollowersStore[userId];
+      saveVerifiedFollowersStore(verifiedFollowersStore);
+    }
+
+    res.json({ banned: true });
+  });
 
   // Admin: Clear server-side auto-ban record when unbanning a user
   app.post('/api/admin/unban-user', requireAdmin, (req: AuthRequest, res) => {
@@ -1812,6 +1855,40 @@ async function startServer() {
     savePromoStore(promoStore);
     res.json({ redemption });
   });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
+  });
+
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction,
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      if (err instanceof multer.MulterError) {
+        const message =
+          err.code === 'LIMIT_FILE_SIZE'
+            ? 'File is too large. Maximum allowed upload size is 15MB.'
+            : err.message || 'Upload validation failed.';
+        res.status(400).json({ error: message });
+        return;
+      }
+      if (req.originalUrl.startsWith('/api')) {
+        console.error('Unhandled API error:', err);
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Unexpected server error.',
+        });
+        return;
+      }
+      next(err);
+    },
+  );
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

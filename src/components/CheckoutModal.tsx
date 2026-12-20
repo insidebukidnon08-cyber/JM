@@ -145,11 +145,10 @@ export function CheckoutModal({
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (user) {
-      if (!fullName && user.displayName) setFullName(user.displayName);
-      if (!email && user.email) setEmail(user.email);
-    }
-  }, [user, fullName, email]);
+    if (!user) return;
+    if (user.displayName) setFullName((prev) => prev || user.displayName || '');
+    if (user.email) setEmail((prev) => prev || user.email || '');
+  }, [user]);
 
   useEffect(() => {
     if (!open) return;
@@ -239,6 +238,25 @@ export function CheckoutModal({
               file: serverVerifiedFile,
             });
           }
+        } else if (serverStatus?.banned && !isAdminUser) {
+          const banReason =
+            serverStatus.reason ||
+            "Your account is restricted because your screenshot did not show you following JM's Layout and Printing Services on Facebook.";
+          setStep(1);
+          setFbProofFile(null);
+          setFbProofPreviewUrl('');
+          setFbProofVerified(false);
+          setFbAlreadyVerifiedOnce(false);
+          setFbFollowConfirmed(false);
+          setFbCheckResult('WRONG');
+          setFbCheckReason(banReason);
+          setFbDetectedPage('');
+          void autoBanSelfForWrongFbProofFirestore({
+            userId: user.uid,
+            email: profile?.email || user.email || '',
+            customerName: profile?.fullName || user.displayName || 'Customer',
+            reason: banReason,
+          }).catch(() => null);
         } else {
           setStep(1);
           setFbProofFile(null);
@@ -509,6 +527,13 @@ export function CheckoutModal({
         method: 'POST',
         body: formData,
       });
+
+      if (resp.status === 404) {
+        throw new Error(
+          'Automatic screenshot verification endpoint returned 404 (not found). Please refresh this page or make sure you are using the live published app URL.',
+        );
+      }
+
       const json = await parseJsonResponse<{
         verified?: boolean;
         alreadyVerified?: boolean;
@@ -549,7 +574,7 @@ export function CheckoutModal({
         return;
       }
 
-      if (!resp.ok) {
+      if (!resp.ok || !json) {
         throw new Error(json?.error || 'Unable to verify screenshot automatically right now. Please try again.');
       }
 
@@ -741,6 +766,7 @@ export function CheckoutModal({
 
   const handleReceiptUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setError('');
 
@@ -777,7 +803,7 @@ export function CheckoutModal({
         resp,
         'Receipt upload failed because the upload server is unavailable.',
       );
-      if (!resp.ok) throw new Error(json?.error || 'Receipt upload failed');
+      if (!resp.ok || !json) throw new Error(json?.error || 'Receipt upload failed');
       setReceiptFile(json);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to upload payment receipt.');
@@ -1046,6 +1072,7 @@ export function CheckoutModal({
                   type="button"
                   onClick={() => {
                     if (s.num === 1 || s.num < step || (s.num === 2 && fbProofVerified)) {
+                      setError('');
                       setStep(s.num);
                     }
                   }}
@@ -2192,7 +2219,10 @@ export function CheckoutModal({
               {step > 1 ? (
                 <button
                   type="button"
-                  onClick={() => setStep(step === 3 ? 2 : 1)}
+                  onClick={() => {
+                    setError('');
+                    setStep(step === 3 ? 2 : 1);
+                  }}
                   className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-white border border-[#FCE4EC] text-xs font-medium text-[#29232A] hover:border-[#F8A8C5]"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />

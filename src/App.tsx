@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, Download, MessageCircle, Printer, ShoppingBag } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { auth, parseJsonResponse, testConnection } from './lib/firebase';
+import { auth, consumeRedirectSignInResult, parseJsonResponse, testConnection } from './lib/firebase';
 import {
   fetchCategories,
   fetchProducts,
@@ -111,6 +111,7 @@ function MainApp() {
 
   useEffect(() => {
     testConnection();
+    void consumeRedirectSignInResult().catch(() => null);
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
     });

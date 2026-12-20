@@ -1077,6 +1077,7 @@ export function AdminPortal({
 
   const handleProductImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !editingProduct) return;
     const formData = new FormData();
     formData.append('file', file);
@@ -1281,6 +1282,16 @@ export function AdminPortal({
           orderCode: redemption.orderCode,
           adminEmail: user?.email || 'admin',
         }),
+        authFetch('/api/admin/ban-user', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId: redemption.userId,
+            email: redemption.customerEmail,
+            reason:
+              "Did not follow JM's Layout and Printing Services on Facebook or submitted invalid follow proof.",
+          }),
+        }).catch(() => null),
       ]);
       await loadAdminData();
       setViewingFbProof((curr) => (curr?.id === redemption.id ? null : curr));
@@ -1321,15 +1332,26 @@ export function AdminPortal({
     setActionError('');
     setProcessingBanUserId(record.userId);
     try {
-      await restrictUserAdmin({
-        userId: record.userId,
-        email: record.email,
-        customerName: record.customerName,
-        reason: record.reason,
-        promoCode: record.promoCode,
-        orderCode: record.orderCode,
-        adminEmail: user?.email || 'admin',
-      });
+      await Promise.all([
+        restrictUserAdmin({
+          userId: record.userId,
+          email: record.email,
+          customerName: record.customerName,
+          reason: record.reason,
+          promoCode: record.promoCode,
+          orderCode: record.orderCode,
+          adminEmail: user?.email || 'admin',
+        }),
+        authFetch('/api/admin/ban-user', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId: record.userId,
+            email: record.email,
+            reason: record.reason,
+          }),
+        }).catch(() => null),
+      ]);
       await loadAdminData();
       setActionMsg(`Re-restricted access for ${record.customerName || record.email || record.userId}.`);
     } catch (err) {
@@ -1388,6 +1410,7 @@ export function AdminPortal({
 
   const handleLogoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const formData = new FormData();
     formData.append('file', file);

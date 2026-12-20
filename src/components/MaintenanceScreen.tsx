@@ -102,6 +102,7 @@ export function MaintenanceScreen({
               <img
                 src={logoUrl}
                 alt={settings.businessName}
+                referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
             </div>
