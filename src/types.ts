@@ -831,3 +831,45 @@ export interface FeaturedClient {
   updatedBy?: string;
 }
 
+export type EmailAutomationEventType = 'REGISTERED' | 'ORDER_PLACED' | 'ORDER_STATUS' | 'TEST';
+export type EmailProviderType = 'resend' | 'smtp' | 'none';
+export type EmailDeliveryStatus = 'SENT' | 'SKIPPED_NOT_CONFIGURED' | 'SKIPPED_DISABLED' | 'FAILED';
+
+export interface EmailProviderStatus {
+  configured: boolean;
+  provider: EmailProviderType;
+  fromAddress: string;
+  label: string;
+}
+
+export interface EmailAutomationSettings {
+  senderName: string;
+  replyToEmail: string;
+  welcomeEnabled: boolean;
+  welcomeSubject: string;
+  welcomeBody: string;
+  orderPlacedEnabled: boolean;
+  orderPlacedSubject: string;
+  orderPlacedBody: string;
+  orderStatusEnabled: boolean;
+  orderStatusSubject: string;
+  orderStatusBody: string;
+  enabledOrderStatuses: OrderStatus[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface EmailLogEntry {
+  id: string;
+  eventType: EmailAutomationEventType;
+  recipient: string;
+  subject: string;
+  orderCode?: string;
+  orderStatus?: string;
+  status: EmailDeliveryStatus;
+  provider: EmailProviderType;
+  messageId?: string;
+  error?: string;
+  createdAt: string;
+}
+

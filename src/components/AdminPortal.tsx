@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Ban,
   BarChart3,
@@ -19,12 +19,14 @@ import {
   ListOrdered,
   Lock,
   LogOut,
+  Mail,
   Menu,
   MessageSquareWarning,
   Package,
   Palette,
   Plus,
   Power,
+  QrCode,
   RefreshCw,
   Search,
   Settings,
@@ -101,12 +103,27 @@ import {
   orderRequiresProofApproval,
   parseCsvList,
 } from '../lib/pricing';
-import { ProductionQueueTab } from './ProductionQueueTab';
-import { InventoryTab } from './InventoryTab';
-import { StaffManagementTab } from './StaffManagementTab';
-import { FeaturedClientsTab } from './FeaturedClientsTab';
 import { AdminMaintenanceCard } from './AdminMaintenanceCard';
 import { AdminOwnerAccessoryCard } from './AdminOwnerAccessoryCard';
+
+const ProductionQueueTab = lazy(() =>
+  import('./ProductionQueueTab').then((m) => ({ default: m.ProductionQueueTab })),
+);
+const InventoryTab = lazy(() =>
+  import('./InventoryTab').then((m) => ({ default: m.InventoryTab })),
+);
+const StaffManagementTab = lazy(() =>
+  import('./StaffManagementTab').then((m) => ({ default: m.StaffManagementTab })),
+);
+const FeaturedClientsTab = lazy(() =>
+  import('./FeaturedClientsTab').then((m) => ({ default: m.FeaturedClientsTab })),
+);
+const EmailAutomationTab = lazy(() =>
+  import('./EmailAutomationTab').then((m) => ({ default: m.EmailAutomationTab })),
+);
+const WalkInQrTab = lazy(() =>
+  import('./WalkInQrTab').then((m) => ({ default: m.WalkInQrTab })),
+);
 import { BUSINESS_LOGO_URL, PHOTO_SIZE_GUIDE } from '../data/seedCatalog';
 import {
   DELIVERY_OPTION_LABELS,
@@ -147,6 +164,8 @@ type AdminTab =
   | 'inventory'
   | 'reports'
   | 'settings'
+  | 'email-automation'
+  | 'walk-in-qr'
   | 'staff';
 
 const LAST_SEEN_ORDER_TS_KEY = 'jms_admin_last_seen_order_ts';
@@ -1049,6 +1068,22 @@ export function AdminPortal({
         customerNotification: editNotificationNote,
         confirmedPickupDate: editPickupDate,
       });
+      if (selectedOrder.customerEmail) {
+        void authFetch('/api/email/order-status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            recipientEmail: selectedOrder.customerEmail,
+            customerName: selectedOrder.customerName,
+            orderCode: selectedOrder.orderCode,
+            orderStatus: editOrderStatus,
+            paymentStatus: editPaymentStatus,
+            totalAmount: updatedTotal,
+            pickupDate: editPickupDate.trim(),
+            note: editNotificationNote.trim(),
+          }),
+        }).catch(() => {});
+      }
       await loadAdminData();
       setSelectedOrder((prev) =>
         prev
@@ -1142,6 +1177,24 @@ export function AdminPortal({
         actorName: adminAccess?.staffName || user?.displayName || user?.email || "JM's Studio",
         prevVersion: selectedOrder.proofVersion || 0,
       });
+      if (selectedOrder.customerEmail) {
+        void authFetch('/api/email/order-status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            recipientEmail: selectedOrder.customerEmail,
+            customerName: selectedOrder.customerName,
+            orderCode: selectedOrder.orderCode,
+            orderStatus: 'DESIGNING',
+            paymentStatus: selectedOrder.paymentStatus,
+            totalAmount: selectedOrder.totalAmount,
+            pickupDate: selectedOrder.confirmedPickupDate || '',
+            note: draftAdminNote.trim()
+              ? `Digital proof v${nextVersion} uploaded for your review. Note: ${draftAdminNote.trim()}`
+              : `Digital proof v${nextVersion} is ready for your approval under My Orders.`,
+          }),
+        }).catch(() => {});
+      }
       const history = await fetchProofHistory(selectedOrder.id);
       setSelectedProofHistory(history);
       setSelectedOrder((prev) =>
@@ -1179,6 +1232,22 @@ export function AdminPortal({
         userId: order.userId,
         adminEmail: user.email || 'admin',
       });
+      if (order.customerEmail) {
+        void authFetch('/api/email/order-status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            recipientEmail: order.customerEmail,
+            customerName: order.customerName,
+            orderCode: order.orderCode,
+            orderStatus: 'PAYMENT CONFIRMED',
+            paymentStatus: 'PAID',
+            totalAmount: order.totalAmount,
+            pickupDate: order.confirmedPickupDate || '',
+            note: 'Your payment has been verified and confirmed. Thank you!',
+          }),
+        }).catch(() => {});
+      }
       await loadAdminData();
       setActionMsg(`Approved payment for ${order.orderCode}. Order is now PAID & PAYMENT CONFIRMED.`);
     } catch (err) {
@@ -1203,6 +1272,22 @@ export function AdminPortal({
         adminEmail: user.email || 'admin',
         reason,
       });
+      if (order.customerEmail) {
+        void authFetch('/api/email/order-status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            recipientEmail: order.customerEmail,
+            customerName: order.customerName,
+            orderCode: order.orderCode,
+            orderStatus: 'PENDING VERIFICATION',
+            paymentStatus: 'REJECTED',
+            totalAmount: order.totalAmount,
+            note: reason,
+            forceSend: true,
+          }),
+        }).catch(() => {});
+      }
       await loadAdminData();
       setActionMsg(`Rejected payment for ${order.orderCode}. Customer has been notified.`);
     } catch (err) {
@@ -1222,6 +1307,22 @@ export function AdminPortal({
         orderCode: order.orderCode,
         adminEmail: user.email || 'admin',
       });
+      if (order.customerEmail) {
+        void authFetch('/api/email/order-status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            recipientEmail: order.customerEmail,
+            customerName: order.customerName,
+            orderCode: order.orderCode,
+            orderStatus: order.orderStatus,
+            paymentStatus: 'PAID',
+            totalAmount: order.totalAmount,
+            note: 'Cash payment received and confirmed. Thank you!',
+            forceSend: true,
+          }),
+        }).catch(() => {});
+      }
       await loadAdminData();
       setActionMsg(`Confirmed cash payment collected for ${order.orderCode}.`);
     } catch (err) {
@@ -1823,6 +1924,7 @@ export function AdminPortal({
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'orders', label: 'Orders', icon: ShoppingBag, badge: unseenOrders.length || undefined },
     { id: 'queue', label: 'Production Queue', icon: ListOrdered, badge: activeQueueCount || undefined },
+    { id: 'walk-in-qr', label: 'Walk-In QR Print', icon: QrCode },
     { id: 'inventory', label: 'Inventory & Supplies', icon: Boxes, badge: lowStockCount || undefined },
     { id: 'studio-rates', label: 'Official Studio Rates', icon: Tag },
     { id: 'payments', label: 'Payment & Delivery', icon: CreditCard },
@@ -1832,6 +1934,7 @@ export function AdminPortal({
     { id: 'customers', label: 'Customers', icon: Users },
     { id: 'reports', label: 'Sales Reports', icon: BarChart3 },
     { id: 'staff', label: 'Employee Accounts', icon: UserCog },
+    { id: 'email-automation', label: 'Email Automation', icon: Mail },
     { id: 'settings', label: 'Website Settings', icon: Settings },
   ];
 
@@ -3022,6 +3125,21 @@ export function AdminPortal({
                           orderStatus: 'CANCELLED',
                           paymentStatus: editPaymentStatus,
                         });
+                        if (selectedOrder.customerEmail) {
+                          void authFetch('/api/email/order-status', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              recipientEmail: selectedOrder.customerEmail,
+                              customerName: selectedOrder.customerName,
+                              orderCode: selectedOrder.orderCode,
+                              orderStatus: 'CANCELLED',
+                              paymentStatus: editPaymentStatus,
+                              totalAmount: selectedOrder.totalAmount,
+                              note: 'Your order has been cancelled. Message us anytime if you need help or wish to reorder.',
+                            }),
+                          }).catch(() => {});
+                        }
                         await loadAdminData();
                         setSelectedOrder(null);
                       }}
@@ -3059,36 +3177,42 @@ export function AdminPortal({
 
         {/* 2B. PRODUCTION QUEUE TAB */}
         {activeTab === 'queue' && (
-          <ProductionQueueTab
-            orders={orders}
-            onManageOrder={(order) => {
-              setActiveTab('orders');
-              void handleOpenOrder(order);
-            }}
-            onActionMsg={setActionMsg}
-            onActionError={setActionError}
-          />
+          <Suspense fallback={<div className="pink-card rounded-[24px] p-8 text-center text-sm text-[#7B6D78]">Loading Production Queue...</div>}>
+            <ProductionQueueTab
+              orders={orders}
+              onManageOrder={(order) => {
+                setActiveTab('orders');
+                void handleOpenOrder(order);
+              }}
+              onActionMsg={setActionMsg}
+              onActionError={setActionError}
+            />
+          </Suspense>
         )}
 
         {/* 2C. INVENTORY & SUPPLIES TAB */}
         {activeTab === 'inventory' && (
-          <InventoryTab
-            items={inventoryItems}
-            onReload={reloadInventory}
-            onActionMsg={setActionMsg}
-            onActionError={setActionError}
-          />
+          <Suspense fallback={<div className="pink-card rounded-[24px] p-8 text-center text-sm text-[#7B6D78]">Loading Inventory...</div>}>
+            <InventoryTab
+              items={inventoryItems}
+              onReload={reloadInventory}
+              onActionMsg={setActionMsg}
+              onActionError={setActionError}
+            />
+          </Suspense>
         )}
 
         {/* 2D. EMPLOYEE ACCOUNTS & RBAC TAB */}
         {activeTab === 'staff' && (
-          <StaffManagementTab
-            staff={staffAccounts}
-            currentAdminEmail={user.email || 'admin'}
-            onReload={reloadStaff}
-            onActionMsg={setActionMsg}
-            onActionError={setActionError}
-          />
+          <Suspense fallback={<div className="pink-card rounded-[24px] p-8 text-center text-sm text-[#7B6D78]">Loading Employee Accounts...</div>}>
+            <StaffManagementTab
+              staff={staffAccounts}
+              currentAdminEmail={user.email || 'admin'}
+              onReload={reloadStaff}
+              onActionMsg={setActionMsg}
+              onActionError={setActionError}
+            />
+          </Suspense>
         )}
 
         {/* 3. PRODUCTS & CATEGORIES MANAGEMENT TAB */}
@@ -3226,10 +3350,34 @@ export function AdminPortal({
 
         {/* 3A. FEATURED CLIENTS UPLOAD MANAGER TAB */}
         {activeTab === 'featured-clients' && (
-          <FeaturedClientsTab
-            onActionMsg={setActionMsg}
-            onActionError={setActionError}
-          />
+          <Suspense fallback={<div className="pink-card rounded-[24px] p-8 text-center text-sm text-[#7B6D78]">Loading Featured Clients...</div>}>
+            <FeaturedClientsTab
+              onActionMsg={setActionMsg}
+              onActionError={setActionError}
+            />
+          </Suspense>
+        )}
+
+        {/* 3A2. EMAIL AUTOMATION TAB */}
+        {activeTab === 'email-automation' && (
+          <Suspense fallback={<div className="pink-card rounded-[24px] p-8 text-center text-sm text-[#7B6D78]">Loading Email Automation...</div>}>
+            <EmailAutomationTab
+              adminEmail={user?.email || ''}
+              onActionMsg={setActionMsg}
+              onActionError={setActionError}
+            />
+          </Suspense>
+        )}
+
+        {/* 3A3. WALK-IN QR PRINT TAB */}
+        {activeTab === 'walk-in-qr' && (
+          <Suspense fallback={<div className="pink-card rounded-[24px] p-8 text-center text-sm text-[#7B6D78]">Loading Walk-In QR Print...</div>}>
+            <WalkInQrTab
+              settings={settings}
+              onActionMsg={setActionMsg}
+              onActionError={setActionError}
+            />
+          </Suspense>
         )}
 
         {/* 3B. OFFICIAL STUDIO RATES EDITOR TAB */}

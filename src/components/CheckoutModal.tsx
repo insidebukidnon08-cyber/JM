@@ -25,7 +25,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { authFetch, parseJsonResponse, signInWithGoogle } from '../lib/firebase';
+import { authFetch, parseJsonResponse } from '../lib/firebase';
 import {
   evaluateFbReturn,
   markFbPageOpened,
@@ -64,6 +64,7 @@ interface CheckoutModalProps {
   settings: BusinessSettings;
   promoBanner: PublicPromoBannerInfo | null;
   user: User | null;
+  onOpenAuth?: () => void;
   onOrderCreated: (result: {
     orderId: string;
     orderCode: string;
@@ -89,6 +90,7 @@ export function CheckoutModal({
   settings,
   promoBanner,
   user,
+  onOpenAuth,
   onOrderCreated,
 }: CheckoutModalProps) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -467,12 +469,9 @@ export function CheckoutModal({
     }
 
     if (!user) {
-      try {
-        await signInWithGoogle();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Please sign in first to upload files.');
-        return;
-      }
+      setError('Please sign in first to upload your design files.');
+      onOpenAuth?.();
+      return;
     }
 
     setUploadingDesign(true);
@@ -513,12 +512,9 @@ export function CheckoutModal({
     }
 
     if (!user) {
-      try {
-        await signInWithGoogle();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Please sign in first to upload your receipt.');
-        return;
-      }
+      setError('Please sign in first to upload your payment receipt.');
+      onOpenAuth?.();
+      return;
     }
 
     const localPreview = URL.createObjectURL(file);
@@ -726,6 +722,26 @@ export function CheckoutModal({
         receiptFile: mainPayment === 'ONLINE' && serverFinalTotal > 0 ? receiptFile : null,
       });
 
+      const isOnlineManualOrder =
+        effectivePaymentMethod === 'ONLINE_GCASH' ||
+        effectivePaymentMethod === 'ONLINE_MARIBANK';
+      void authFetch('/api/email/order-placed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderCode,
+          customerName: fullName.trim(),
+          orderStatus: isOnlineManualOrder ? 'PENDING VERIFICATION' : 'PENDING',
+          paymentStatus: isOnlineManualOrder ? 'PENDING VERIFICATION' : 'UNPAID',
+          totalAmount: serverFinalTotal,
+          note: isOnlineManualOrder
+            ? 'Receipt uploaded and awaiting admin verification.'
+            : effectivePaymentMethod === 'STORE_PICKUP'
+              ? 'Order received for Store Pickup. Payment is due upon pickup.'
+              : 'Order received. Our team will contact you with updates.',
+        }),
+      }).catch(() => {});
+
       setAppliedPromo(null);
       setPromoCodeInput('');
       setReceiptFile(null);
@@ -840,15 +856,15 @@ export function CheckoutModal({
                         Sign in to place your order
                       </p>
                       <p className="text-xs text-[#89818A] mt-0.5">
-                        Sign in with Google to save your order and track live print status.
+                        Sign in with Facebook, Google, or email &amp; password to save your order and track live status.
                       </p>
                     </div>
                     <button
                       type="button"
-                      onClick={() => signInWithGoogle()}
+                      onClick={() => onOpenAuth?.()}
                       className="pink-btn-primary px-5 py-2.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0"
                     >
-                      Sign in with Google
+                      Sign In
                     </button>
                   </div>
                 ) : (
@@ -978,10 +994,10 @@ export function CheckoutModal({
                     </div>
                     <button
                       type="button"
-                      onClick={() => signInWithGoogle()}
+                      onClick={() => onOpenAuth?.()}
                       className="pink-btn-primary px-5 py-2.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0"
                     >
-                      Sign in with Google
+                      Sign In
                     </button>
                   </div>
                 ) : (

@@ -20,10 +20,8 @@ import {
 import type { User } from 'firebase/auth';
 import {
   authFetch,
-  formatFirebaseAuthError,
   logOut,
   parseJsonResponse,
-  signInWithGoogle,
 } from '../lib/firebase';
 import {
   fetchCustomerOrders,
@@ -47,6 +45,7 @@ interface OrderTrackingViewProps {
   user: User | null;
   settings: BusinessSettings;
   onGoToAdmin?: () => void;
+  onOpenAuth?: () => void;
   onReorder?: (order: OrderRecord, items: OrderItemRecord[]) => void;
 }
 
@@ -73,6 +72,7 @@ export function OrderTrackingView({
   user,
   settings,
   onGoToAdmin,
+  onOpenAuth,
   onReorder,
 }: OrderTrackingViewProps) {
   const [myOrders, setMyOrders] = useState<OrderRecord[]>([]);
@@ -346,13 +346,11 @@ export function OrderTrackingView({
             type="button"
             onClick={() => {
               setOrdersError('');
-              signInWithGoogle().catch((err) => {
-                setOrdersError(formatFirebaseAuthError(err).message);
-              });
+              onOpenAuth?.();
             }}
             className="pink-btn-primary px-6 py-3 rounded-full text-sm font-medium"
           >
-            Sign in with Google
+            Sign In (Facebook, Google, or Email)
           </button>
         </div>
       ) : (

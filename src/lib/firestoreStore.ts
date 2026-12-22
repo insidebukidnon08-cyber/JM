@@ -288,16 +288,16 @@ export async function syncRegisteredAccountOnSignIn(params: {
   uid: string;
   fullName: string;
   email: string;
-}): Promise<void> {
+}): Promise<boolean> {
   const uid = String(params.uid || '').trim();
   const email = String(params.email || '').trim().slice(0, 160);
-  if (!uid || !email) return;
+  if (!uid || !email) return false;
 
   const ref = doc(db, 'users', uid);
   try {
     const existing = await getDoc(ref);
     if (existing.exists()) {
-      return;
+      return false;
     }
     const cleanName =
       String(params.fullName || '').trim().slice(0, 120) ||
@@ -312,8 +312,10 @@ export async function syncRegisteredAccountOnSignIn(params: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    return true;
   } catch (err) {
     console.warn('Unable to sync registered account on sign-in:', err);
+    return false;
   }
 }
 

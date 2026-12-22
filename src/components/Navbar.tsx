@@ -16,7 +16,6 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { BUSINESS_LOGO_URL } from '../data/seedCatalog';
-import { signInWithGoogle } from '../lib/firebase';
 import type { BusinessSettings, SeasonalTheme } from '../types';
 
 export type ActiveRoute =
@@ -52,6 +51,7 @@ interface NavbarProps {
   unreadCount?: number;
   onMarkAllNotificationsRead?: () => void;
   onNotificationClick?: (item: ClientNotificationItem) => void;
+  onOpenAuth?: () => void;
 }
 
 export function Navbar({
@@ -66,6 +66,7 @@ export function Navbar({
   unreadCount = 0,
   onMarkAllNotificationsRead,
   onNotificationClick,
+  onOpenAuth,
 }: NavbarProps) {
   const [notifOpen, setNotifOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
@@ -252,8 +253,22 @@ export function Navbar({
             })}
           </nav>
 
-          {/* Zone 3: Notifications Bell + Primary Frosted Pill Cart CTA */}
+          {/* Zone 3: Sign In (guests) + Notifications Bell + Primary Frosted Pill Cart CTA */}
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            {!user && onOpenAuth && (
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 h-10 rounded-full text-xs font-semibold border whitespace-nowrap ${
+                  theme === 'NEW_YEAR'
+                    ? 'bg-white/10 hover:bg-white/20 border-amber-200/30 text-[#FEF3C7]'
+                    : 'bg-white/75 hover:bg-white border-white/90 text-[#29232A]'
+                }`}
+              >
+                <UserIcon className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Sign In</span>
+              </button>
+            )}
             <div ref={notifRef} className="relative">
               <button
                 type="button"
@@ -313,17 +328,17 @@ export function Navbar({
                         <Bell className="w-5 h-5" />
                       </div>
                       <p className="text-xs text-[#89818A] leading-relaxed">
-                        Sign in with Google to receive instant alerts when your order status changes, payments are verified, or layout proofs are ready.
+                        Sign in with Facebook, Google, or email &amp; password to receive instant alerts when your order status changes, payments are verified, or layout proofs are ready.
                       </p>
                       <button
                         type="button"
                         onClick={() => {
                           setNotifOpen(false);
-                          signInWithGoogle().catch(() => {});
+                          onOpenAuth?.();
                         }}
                         className="pink-btn-primary px-5 py-2 rounded-full text-xs font-semibold"
                       >
-                        Sign in with Google
+                        Sign In / Create Account
                       </button>
                     </div>
                   ) : notifications.length === 0 ? (

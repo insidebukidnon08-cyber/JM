@@ -4,6 +4,7 @@ export const ADMIN_PERMISSION_LIST = [
   { key: 'overview', label: 'Overview & KPIs' },
   { key: 'orders', label: 'Orders & Proof Approval' },
   { key: 'queue', label: 'Production Queue' },
+  { key: 'walk-in-qr', label: 'Walk-In QR Print' },
   { key: 'products', label: 'Products & MOQ' },
   { key: 'featured-clients', label: 'Featured Clients' },
   { key: 'studio-rates', label: 'Studio Rates' },
@@ -13,6 +14,7 @@ export const ADMIN_PERMISSION_LIST = [
   { key: 'inventory', label: 'Inventory & Supplies' },
   { key: 'reports', label: 'Sales Reports' },
   { key: 'settings', label: 'Fees & Settings' },
+  { key: 'email-automation', label: 'Email Automation' },
   { key: 'staff', label: 'Employee Accounts' },
 ] as const;
 
@@ -22,6 +24,7 @@ export const DEFAULT_STAFF_PERMISSIONS: AdminPermissionKey[] = [
   'overview',
   'orders',
   'queue',
+  'walk-in-qr',
   'inventory',
 ];
 

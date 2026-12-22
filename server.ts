@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import express from 'express';
 import multer from 'multer';
+import nodemailer from 'nodemailer';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { requireAuth, requireAdmin, PRIMARY_ADMIN_EMAIL, isAdminEmail, type AuthRequest } from './src/middleware/auth.ts';
@@ -20,6 +21,7 @@ const VERIFIED_FOLLOWERS_FILE = path.resolve(DATA_DIR, 'verified-fb-followers.js
 const ANALYTICS_FILE = path.resolve(DATA_DIR, 'site-analytics.json');
 const SEAL_KEY_FILE = path.resolve(DATA_DIR, 'site-seal-key.json');
 const FEATURED_CLIENTS_FILE = path.resolve(DATA_DIR, 'featured-clients.json');
+const EMAIL_AUTOMATION_FILE = path.resolve(DATA_DIR, 'email-automation.json');
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -2722,6 +2724,738 @@ async function startServer() {
     removeLocalClientImageIfUnused(target.imageUrl, id);
 
     res.json({ ok: true, clients: sortFeaturedClients(featuredClients) });
+  });
+
+  // =========================================================================
+  // Email Automation Engine & Routes (Registered + Order Placed + Order Status)
+  // =========================================================================
+  type EmailEventType = 'REGISTERED' | 'ORDER_PLACED' | 'ORDER_STATUS' | 'TEST';
+  type EmailProviderKind = 'resend' | 'smtp' | 'none';
+  type EmailSendStatus = 'SENT' | 'SKIPPED_NOT_CONFIGURED' | 'SKIPPED_DISABLED' | 'FAILED';
+
+  const VALID_ORDER_STATUS_SET = new Set<string>([
+    'PENDING',
+    'PENDING VERIFICATION',
+    'PAYMENT CONFIRMED',
+    'PROCESSING',
+    'DESIGNING',
+    'PRINTING',
+    'READY FOR PICKUP',
+    'OUT FOR DELIVERY',
+    'COMPLETED',
+    'CANCELLED',
+  ]);
+
+  interface EmailSettingsState {
+    senderName: string;
+    replyToEmail: string;
+    welcomeEnabled: boolean;
+    welcomeSubject: string;
+    welcomeBody: string;
+    orderPlacedEnabled: boolean;
+    orderPlacedSubject: string;
+    orderPlacedBody: string;
+    orderStatusEnabled: boolean;
+    orderStatusSubject: string;
+    orderStatusBody: string;
+    enabledOrderStatuses: string[];
+    updatedAt: string;
+    updatedBy?: string;
+  }
+
+  interface EmailLogRecord {
+    id: string;
+    eventType: EmailEventType;
+    recipient: string;
+    subject: string;
+    orderCode?: string;
+    orderStatus?: string;
+    status: EmailSendStatus;
+    provider: EmailProviderKind;
+    messageId?: string;
+    error?: string;
+    createdAt: string;
+  }
+
+  interface EmailAutomationStore {
+    settings: EmailSettingsState;
+    sentWelcomeUids: string[];
+    logs: EmailLogRecord[];
+  }
+
+  const DEFAULT_EMAIL_SETTINGS: EmailSettingsState = {
+    senderName: "JM's Layout and Printing Services",
+    replyToEmail: '',
+    welcomeEnabled: true,
+    welcomeSubject: "Welcome to {{businessName}}, {{name}}!",
+    welcomeBody: [
+      'Hi {{name}},',
+      '',
+      'Thank you for creating an account with {{businessName}}. Your studio account is now ready!',
+      '',
+      'You can browse our printing services, upload your layout files, place custom orders, and track every order live from your My Orders page.',
+      '',
+      'Need help with a layout or rush print? Just reply to this email or visit our website anytime.',
+      '',
+      'Warm regards,',
+      '{{businessName}}',
+    ].join('\n'),
+    orderPlacedEnabled: true,
+    orderPlacedSubject: 'Order Received: {{orderCode}} — {{businessName}}',
+    orderPlacedBody: [
+      'Hi {{name}},',
+      '',
+      'We have received your order {{orderCode}}!',
+      'Current Status: {{status}}',
+      'Payment Status: {{paymentStatus}}',
+      'Estimated Total: {{total}}',
+      '',
+      '{{note}}',
+      '',
+      'You can check live updates and upload/approve proofs anytime under My Orders.',
+      '',
+      'Thank you for choosing {{businessName}}!',
+    ].join('\n'),
+    orderStatusEnabled: true,
+    orderStatusSubject: 'Order {{orderCode}} Update: {{status}}',
+    orderStatusBody: [
+      'Hi {{name}},',
+      '',
+      'There is a new update for your order {{orderCode}}.',
+      'Order Status: {{status}}',
+      'Payment Status: {{paymentStatus}}',
+      'Order Total: {{total}}',
+      'Pickup / Target Date: {{pickupDate}}',
+      '',
+      '{{note}}',
+      '',
+      'Thank you for trusting {{businessName}}!',
+    ].join('\n'),
+    enabledOrderStatuses: [
+      'PENDING VERIFICATION',
+      'PAYMENT CONFIRMED',
+      'DESIGNING',
+      'PRINTING',
+      'READY FOR PICKUP',
+      'OUT FOR DELIVERY',
+      'COMPLETED',
+      'CANCELLED',
+    ],
+    updatedAt: new Date().toISOString(),
+  };
+
+  function loadEmailAutomationStore(): EmailAutomationStore {
+    try {
+      if (fs.existsSync(EMAIL_AUTOMATION_FILE)) {
+        const raw = fs.readFileSync(EMAIL_AUTOMATION_FILE, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<EmailAutomationStore>;
+        const rawSettings = (parsed.settings || {}) as Partial<EmailSettingsState>;
+        const mergedStatuses = Array.isArray(rawSettings.enabledOrderStatuses)
+          ? rawSettings.enabledOrderStatuses.filter((s) => typeof s === 'string' && VALID_ORDER_STATUS_SET.has(s))
+          : DEFAULT_EMAIL_SETTINGS.enabledOrderStatuses;
+        return {
+          settings: {
+            ...DEFAULT_EMAIL_SETTINGS,
+            ...rawSettings,
+            enabledOrderStatuses: mergedStatuses,
+          },
+          sentWelcomeUids: Array.isArray(parsed.sentWelcomeUids)
+            ? parsed.sentWelcomeUids.filter((id): id is string => typeof id === 'string').slice(-5000)
+            : [],
+          logs: Array.isArray(parsed.logs) ? parsed.logs.slice(0, 200) : [],
+        };
+      }
+    } catch (err) {
+      console.error('Failed to read email automation store:', err);
+    }
+    return {
+      settings: { ...DEFAULT_EMAIL_SETTINGS },
+      sentWelcomeUids: [],
+      logs: [],
+    };
+  }
+
+  function saveEmailAutomationStore(store: EmailAutomationStore): void {
+    try {
+      if (store.logs.length > 200) store.logs = store.logs.slice(0, 200);
+      if (store.sentWelcomeUids.length > 5000) {
+        store.sentWelcomeUids = store.sentWelcomeUids.slice(-5000);
+      }
+      fs.writeFileSync(EMAIL_AUTOMATION_FILE, JSON.stringify(store, null, 2), 'utf8');
+    } catch (err) {
+      console.error('Failed to save email automation store:', err);
+    }
+  }
+
+  let emailStore = loadEmailAutomationStore();
+
+  function stripHeaderChars(raw: string): string {
+    return String(raw || '').replace(/[\r\n\0]+/g, ' ').trim();
+  }
+
+  function isValidEmailAddress(raw: string): boolean {
+    const clean = stripHeaderChars(raw);
+    if (!clean || clean.length > 160) return false;
+    return /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(clean);
+  }
+
+  function extractBareEmail(raw: string): string {
+    const match = raw.match(/<([^>]+)>/);
+    return (match ? match[1] : raw).trim();
+  }
+
+  function getEmailProviderStatus(): {
+    configured: boolean;
+    provider: EmailProviderKind;
+    fromAddress: string;
+    label: string;
+  } {
+    const resendKey = process.env.RESEND_API_KEY?.trim();
+    const envFrom = stripHeaderChars(process.env.EMAIL_FROM || '');
+    if (resendKey) {
+      return {
+        configured: true,
+        provider: 'resend',
+        fromAddress: envFrom || 'onboarding@resend.dev',
+        label: 'Resend API (Live)',
+      };
+    }
+
+    const smtpHost = process.env.SMTP_HOST?.trim();
+    const smtpUser = process.env.SMTP_USER?.trim();
+    const smtpPass = process.env.SMTP_PASS?.trim();
+    if (smtpHost && smtpUser && smtpPass) {
+      return {
+        configured: true,
+        provider: 'smtp',
+        fromAddress: envFrom || smtpUser,
+        label: 'SMTP Server (Live)',
+      };
+    }
+
+    return {
+      configured: false,
+      provider: 'none',
+      fromAddress: envFrom || '',
+      label: 'Not Configured',
+    };
+  }
+
+  function interpolateTemplate(template: string, vars: Record<string, string>): string {
+    return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => {
+      return vars[key] ?? '';
+    });
+  }
+
+  function formatPhpServer(amount?: number): string {
+    if (typeof amount !== 'number' || !Number.isFinite(amount)) return 'To be confirmed';
+    return `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+
+  function renderBrandedEmailHtml(params: {
+    title: string;
+    bodyText: string;
+    orderCode?: string;
+    orderStatus?: string;
+    paymentStatus?: string;
+    ctaLabel: string;
+    ctaUrl: string;
+    businessName: string;
+  }): string {
+    const safeTitle = escapeHtml(params.title);
+    const safeBusiness = escapeHtml(params.businessName);
+    const safeCtaLabel = escapeHtml(params.ctaLabel);
+    const safeCtaUrl = /^https?:\/\//i.test(params.ctaUrl) ? escapeHtml(params.ctaUrl) : '#';
+    const bodyHtml = escapeHtml(params.bodyText)
+      .replace(/\n{3,}/g, '\n\n')
+      .split('\n')
+      .map((line) => (line.trim() === '' ? '<div style="height:10px"></div>' : `<p style="margin:0 0 6px;line-height:1.6;color:#29232A;font-size:14px;">${line}</p>`))
+      .join('');
+
+    const badgeBlock =
+      params.orderCode || params.orderStatus
+        ? `<div style="margin:18px 0;padding:14px 16px;background:#FFF5F8;border:1px solid #FCE4EC;border-radius:14px;">
+            ${params.orderCode ? `<div style="font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:#9F1239;font-weight:700;">Order Code</div><div style="font-size:16px;font-weight:700;color:#29232A;font-family:ui-monospace,monospace;margin-bottom:${params.orderStatus || params.paymentStatus ? '8px' : '0'};">${escapeHtml(params.orderCode)}</div>` : ''}
+            ${params.orderStatus ? `<div style="display:inline-block;padding:4px 10px;border-radius:999px;background:#F43F78;color:#FFFFFF;font-size:11px;font-weight:700;letter-spacing:0.04em;margin-right:6px;">${escapeHtml(params.orderStatus)}</div>` : ''}
+            ${params.paymentStatus ? `<div style="display:inline-block;padding:4px 10px;border-radius:999px;background:#FFFFFF;border:1px solid #F9A8D4;color:#831843;font-size:11px;font-weight:700;letter-spacing:0.04em;">Payment: ${escapeHtml(params.paymentStatus)}</div>` : ''}
+          </div>`
+        : '';
+
+    return `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /></head>
+<body style="margin:0;padding:24px 12px;background:#FFF9FC;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <div style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #FCE4EC;border-radius:22px;overflow:hidden;box-shadow:0 16px 36px -20px rgba(244,63,120,0.28);">
+    <div style="padding:22px 26px;background:linear-gradient(135deg,#F43F78 0%,#FB7185 100%);color:#FFFFFF;">
+      <div style="font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;opacity:0.9;">Official Notification</div>
+      <div style="font-size:20px;font-weight:700;margin-top:4px;">${safeBusiness}</div>
+    </div>
+    <div style="padding:24px 26px;">
+      <h1 style="margin:0 0 12px;font-size:18px;font-weight:700;color:#29232A;">${safeTitle}</h1>
+      ${badgeBlock}
+      <div style="margin-top:12px;">${bodyHtml}</div>
+      <div style="margin-top:22px;">
+        <a href="${safeCtaUrl}" style="display:inline-block;padding:12px 22px;border-radius:999px;background:#29232A;color:#FFFFFF;text-decoration:none;font-size:13px;font-weight:600;">${safeCtaLabel}</a>
+      </div>
+    </div>
+    <div style="padding:14px 26px;background:#FFF9FC;border-top:1px solid #FCE4EC;font-size:11px;color:#7B6D78;line-height:1.5;">
+      Sent automatically by ${safeBusiness}. Official Registry ID: ${escapeHtml(siteSealKey.registryId)}.
+    </div>
+  </div>
+</body>
+</html>`;
+  }
+
+  function appendEmailLog(entry: Omit<EmailLogRecord, 'id' | 'createdAt'>): EmailLogRecord {
+    const record: EmailLogRecord = {
+      ...entry,
+      id: `mail_${crypto.randomUUID().slice(0, 12)}`,
+      createdAt: new Date().toISOString(),
+    };
+    emailStore.logs.unshift(record);
+    saveEmailAutomationStore(emailStore);
+    return record;
+  }
+
+  async function dispatchTransactionalEmail(params: {
+    eventType: EmailEventType;
+    recipient: string;
+    subject: string;
+    textBody: string;
+    htmlBody: string;
+    orderCode?: string;
+    orderStatus?: string;
+  }): Promise<{ status: EmailSendStatus; provider: EmailProviderKind; messageId?: string; error?: string }> {
+    const recipient = stripHeaderChars(params.recipient);
+    const subject = stripHeaderChars(params.subject).slice(0, 180) || "Update from JM's Layout and Printing Services";
+    const statusInfo = getEmailProviderStatus();
+
+    if (!isValidEmailAddress(recipient)) {
+      const error = 'Invalid recipient email address.';
+      appendEmailLog({
+        eventType: params.eventType,
+        recipient: recipient.slice(0, 160),
+        subject,
+        orderCode: params.orderCode,
+        orderStatus: params.orderStatus,
+        status: 'FAILED',
+        provider: statusInfo.provider,
+        error,
+      });
+      return { status: 'FAILED', provider: statusInfo.provider, error };
+    }
+
+    if (!statusInfo.configured) {
+      const error = 'No email provider configured yet. Add RESEND_API_KEY or SMTP_* secrets in Settings → Secrets.';
+      appendEmailLog({
+        eventType: params.eventType,
+        recipient,
+        subject,
+        orderCode: params.orderCode,
+        orderStatus: params.orderStatus,
+        status: 'SKIPPED_NOT_CONFIGURED',
+        provider: 'none',
+        error,
+      });
+      return { status: 'SKIPPED_NOT_CONFIGURED', provider: 'none', error };
+    }
+
+    const senderName = stripHeaderChars(emailStore.settings.senderName || "JM's Layout and Printing Services").slice(0, 80);
+    const fromEmailBare = extractBareEmail(statusInfo.fromAddress);
+    const formattedFrom = fromEmailBare ? `"${senderName.replace(/"/g, '')}" <${fromEmailBare}>` : statusInfo.fromAddress;
+    const replyTo = isValidEmailAddress(emailStore.settings.replyToEmail)
+      ? stripHeaderChars(emailStore.settings.replyToEmail)
+      : undefined;
+
+    try {
+      if (statusInfo.provider === 'resend') {
+        const resendKey = process.env.RESEND_API_KEY!.trim();
+        const resp = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: formattedFrom,
+            to: [recipient],
+            subject,
+            text: params.textBody,
+            html: params.htmlBody,
+            ...(replyTo ? { reply_to: replyTo } : {}),
+          }),
+        });
+        const json = (await resp.json().catch(() => ({}))) as { id?: string; message?: string; error?: { message?: string } };
+        if (!resp.ok) {
+          throw new Error(json?.message || json?.error?.message || `Resend returned HTTP ${resp.status}`);
+        }
+        const messageId = String(json.id || '');
+        appendEmailLog({
+          eventType: params.eventType,
+          recipient,
+          subject,
+          orderCode: params.orderCode,
+          orderStatus: params.orderStatus,
+          status: 'SENT',
+          provider: 'resend',
+          messageId,
+        });
+        return { status: 'SENT', provider: 'resend', messageId };
+      }
+
+      // Option B: Standard SMTP via nodemailer
+      const smtpHost = process.env.SMTP_HOST!.trim();
+      const smtpPort = Math.min(65535, Math.max(1, Number(process.env.SMTP_PORT || 587) || 587));
+      const smtpSecure =
+        String(process.env.SMTP_SECURE || '').toLowerCase() === 'true' || smtpPort === 465;
+      const transporter = nodemailer.createTransport({
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpSecure,
+        auth: {
+          user: process.env.SMTP_USER!.trim(),
+          pass: process.env.SMTP_PASS!.trim(),
+        },
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 15000,
+      });
+
+      const info = await transporter.sendMail({
+        from: formattedFrom,
+        to: recipient,
+        subject,
+        text: params.textBody,
+        html: params.htmlBody,
+        ...(replyTo ? { replyTo } : {}),
+      });
+
+      const messageId = String(info.messageId || '');
+      appendEmailLog({
+        eventType: params.eventType,
+        recipient,
+        subject,
+        orderCode: params.orderCode,
+        orderStatus: params.orderStatus,
+        status: 'SENT',
+        provider: 'smtp',
+        messageId,
+      });
+      return { status: 'SENT', provider: 'smtp', messageId };
+    } catch (err) {
+      const error = (err instanceof Error ? err.message : 'Email delivery failed.').slice(0, 300);
+      console.error('Transactional email delivery error:', error);
+      appendEmailLog({
+        eventType: params.eventType,
+        recipient,
+        subject,
+        orderCode: params.orderCode,
+        orderStatus: params.orderStatus,
+        status: 'FAILED',
+        provider: statusInfo.provider,
+        error,
+      });
+      return { status: 'FAILED', provider: statusInfo.provider, error };
+    }
+  }
+
+  // Trigger: New Customer Account Registered (recipient strictly locked to req.user.email, deduped per uid)
+  app.post('/api/email/registered', requireAuth, async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const recipient = stripHeaderChars(req.user!.email || '');
+    if (!recipient || !isValidEmailAddress(recipient)) {
+      res.status(400).json({ error: 'Authenticated account has no valid email address.' });
+      return;
+    }
+    if (emailStore.sentWelcomeUids.includes(uid)) {
+      res.json({ ok: true, alreadySent: true });
+      return;
+    }
+
+    const name = stripHeaderChars(String(req.body?.name || recipient.split('@')[0] || 'Customer')).slice(0, 120);
+    if (!emailStore.settings.welcomeEnabled) {
+      res.json({ ok: true, status: 'SKIPPED_DISABLED' });
+      return;
+    }
+
+    const vars = {
+      name,
+      businessName: emailStore.settings.senderName || "JM's Layout and Printing Services",
+    };
+    const subject = interpolateTemplate(emailStore.settings.welcomeSubject, vars);
+    const textBody = interpolateTemplate(emailStore.settings.welcomeBody, vars);
+    const ctaUrl = getBaseUrl(req);
+    const htmlBody = renderBrandedEmailHtml({
+      title: subject,
+      bodyText: textBody,
+      ctaLabel: 'Browse Printing Services',
+      ctaUrl,
+      businessName: vars.businessName,
+    });
+
+    const result = await dispatchTransactionalEmail({
+      eventType: 'REGISTERED',
+      recipient,
+      subject,
+      textBody,
+      htmlBody,
+    });
+
+    if (result.status === 'SENT' || result.status === 'SKIPPED_NOT_CONFIGURED') {
+      emailStore.sentWelcomeUids.push(uid);
+      saveEmailAutomationStore(emailStore);
+    }
+
+    res.json({ ok: true, ...result });
+  });
+
+  // Trigger: New Order Placed Confirmation (recipient strictly locked to req.user.email)
+  app.post('/api/email/order-placed', requireAuth, async (req: AuthRequest, res) => {
+    const recipient = stripHeaderChars(req.user!.email || '');
+    if (!recipient || !isValidEmailAddress(recipient)) {
+      res.status(400).json({ error: 'Authenticated account has no valid email address.' });
+      return;
+    }
+    if (!emailStore.settings.orderPlacedEnabled) {
+      res.json({ ok: true, status: 'SKIPPED_DISABLED' });
+      return;
+    }
+
+    const body = req.body || {};
+    const orderCode = stripHeaderChars(String(body.orderCode || '')).slice(0, 40);
+    if (!orderCode) {
+      res.status(400).json({ error: 'orderCode is required.' });
+      return;
+    }
+    const customerName = stripHeaderChars(String(body.customerName || recipient.split('@')[0] || 'Customer')).slice(0, 120);
+    const orderStatus = stripHeaderChars(String(body.orderStatus || 'PENDING')).slice(0, 40);
+    const paymentStatus = stripHeaderChars(String(body.paymentStatus || 'UNPAID')).slice(0, 40);
+    const totalAmount = typeof body.totalAmount === 'number' && Number.isFinite(body.totalAmount) ? body.totalAmount : undefined;
+    const note = String(body.note || '').trim().slice(0, 400);
+
+    const vars = {
+      name: customerName,
+      orderCode,
+      status: orderStatus,
+      paymentStatus,
+      total: formatPhpServer(totalAmount),
+      pickupDate: 'To be confirmed',
+      note: note || 'Our team will review your order details shortly.',
+      businessName: emailStore.settings.senderName || "JM's Layout and Printing Services",
+    };
+
+    const subject = interpolateTemplate(emailStore.settings.orderPlacedSubject, vars);
+    const textBody = interpolateTemplate(emailStore.settings.orderPlacedBody, vars);
+    const htmlBody = renderBrandedEmailHtml({
+      title: subject,
+      bodyText: textBody,
+      orderCode,
+      orderStatus,
+      paymentStatus,
+      ctaLabel: 'Track My Order',
+      ctaUrl: `${getBaseUrl(req)}/`,
+      businessName: vars.businessName,
+    });
+
+    const result = await dispatchTransactionalEmail({
+      eventType: 'ORDER_PLACED',
+      recipient,
+      subject,
+      textBody,
+      htmlBody,
+      orderCode,
+      orderStatus,
+    });
+
+    res.json({ ok: true, ...result });
+  });
+
+  // Trigger: Admin Order Status Update Email
+  app.post('/api/email/order-status', requireAdmin, async (req: AuthRequest, res) => {
+    if (!emailStore.settings.orderStatusEnabled) {
+      res.json({ ok: true, status: 'SKIPPED_DISABLED' });
+      return;
+    }
+
+    const body = req.body || {};
+    const recipient = stripHeaderChars(String(body.recipientEmail || '')).slice(0, 160);
+    const orderCode = stripHeaderChars(String(body.orderCode || '')).slice(0, 40);
+    const orderStatus = stripHeaderChars(String(body.orderStatus || '')).toUpperCase().slice(0, 40);
+    const paymentStatus = stripHeaderChars(String(body.paymentStatus || '')).toUpperCase().slice(0, 40);
+    const forceSend = Boolean(body.forceSend);
+
+    if (!orderCode || !orderStatus) {
+      res.status(400).json({ error: 'orderCode and orderStatus are required.' });
+      return;
+    }
+    if (!isValidEmailAddress(recipient)) {
+      res.status(400).json({ error: 'Valid customer recipientEmail is required.' });
+      return;
+    }
+
+    if (
+      !forceSend &&
+      VALID_ORDER_STATUS_SET.has(orderStatus) &&
+      !emailStore.settings.enabledOrderStatuses.includes(orderStatus)
+    ) {
+      res.json({ ok: true, status: 'SKIPPED_DISABLED', reason: `Email automation disabled for status ${orderStatus}.` });
+      return;
+    }
+
+    const customerName = stripHeaderChars(String(body.customerName || 'Valued Customer')).slice(0, 120);
+    const totalAmount = typeof body.totalAmount === 'number' && Number.isFinite(body.totalAmount) ? body.totalAmount : undefined;
+    const pickupDate = stripHeaderChars(String(body.pickupDate || '')).slice(0, 40);
+    const note = String(body.note || '').trim().slice(0, 450);
+
+    const vars = {
+      name: customerName,
+      orderCode,
+      status: orderStatus,
+      paymentStatus: paymentStatus || 'UNCHANGED',
+      total: formatPhpServer(totalAmount),
+      pickupDate: pickupDate || 'To be confirmed',
+      note: note || 'Check your My Orders page anytime for full order details and updates.',
+      businessName: emailStore.settings.senderName || "JM's Layout and Printing Services",
+    };
+
+    const subject = interpolateTemplate(emailStore.settings.orderStatusSubject, vars);
+    const textBody = interpolateTemplate(emailStore.settings.orderStatusBody, vars);
+    const htmlBody = renderBrandedEmailHtml({
+      title: subject,
+      bodyText: textBody,
+      orderCode,
+      orderStatus,
+      paymentStatus: paymentStatus || undefined,
+      ctaLabel: 'View Order Details',
+      ctaUrl: `${getBaseUrl(req)}/`,
+      businessName: vars.businessName,
+    });
+
+    const result = await dispatchTransactionalEmail({
+      eventType: 'ORDER_STATUS',
+      recipient,
+      subject,
+      textBody,
+      htmlBody,
+      orderCode,
+      orderStatus,
+    });
+
+    res.json({ ok: true, ...result });
+  });
+
+  // Admin: Read Email Automation Settings, Provider Status & Delivery Logs
+  app.get('/api/admin/email-settings', requireAdmin, (_req: AuthRequest, res) => {
+    const provider = getEmailProviderStatus();
+    const sentCount = emailStore.logs.filter((l) => l.status === 'SENT').length;
+    const skippedCount = emailStore.logs.filter(
+      (l) => l.status === 'SKIPPED_NOT_CONFIGURED' || l.status === 'SKIPPED_DISABLED',
+    ).length;
+    const failedCount = emailStore.logs.filter((l) => l.status === 'FAILED').length;
+
+    res.json({
+      settings: emailStore.settings,
+      provider,
+      logs: emailStore.logs.slice(0, 100),
+      stats: {
+        sentCount,
+        skippedCount,
+        failedCount,
+        totalLogged: emailStore.logs.length,
+        welcomedAccounts: emailStore.sentWelcomeUids.length,
+      },
+    });
+  });
+
+  // Admin: Update Email Automation Settings
+  app.put('/api/admin/email-settings', requireAdmin, (req: AuthRequest, res) => {
+    const body = req.body || {};
+    const senderName = stripHeaderChars(String(body.senderName ?? emailStore.settings.senderName)).slice(0, 80);
+    const replyToEmail = stripHeaderChars(String(body.replyToEmail ?? emailStore.settings.replyToEmail)).slice(0, 160);
+
+    if (replyToEmail && !isValidEmailAddress(replyToEmail)) {
+      res.status(400).json({ error: 'Reply-to email must be a valid email address.' });
+      return;
+    }
+
+    const enabledOrderStatuses = Array.isArray(body.enabledOrderStatuses)
+      ? (body.enabledOrderStatuses as unknown[]).filter(
+          (s): s is string => typeof s === 'string' && VALID_ORDER_STATUS_SET.has(s),
+        )
+      : emailStore.settings.enabledOrderStatuses;
+
+    emailStore.settings = {
+      senderName: senderName || "JM's Layout and Printing Services",
+      replyToEmail,
+      welcomeEnabled: body.welcomeEnabled !== undefined ? Boolean(body.welcomeEnabled) : emailStore.settings.welcomeEnabled,
+      welcomeSubject: stripHeaderChars(String(body.welcomeSubject ?? emailStore.settings.welcomeSubject)).slice(0, 160) || DEFAULT_EMAIL_SETTINGS.welcomeSubject,
+      welcomeBody: String(body.welcomeBody ?? emailStore.settings.welcomeBody).trim().slice(0, 2000) || DEFAULT_EMAIL_SETTINGS.welcomeBody,
+      orderPlacedEnabled: body.orderPlacedEnabled !== undefined ? Boolean(body.orderPlacedEnabled) : emailStore.settings.orderPlacedEnabled,
+      orderPlacedSubject: stripHeaderChars(String(body.orderPlacedSubject ?? emailStore.settings.orderPlacedSubject)).slice(0, 160) || DEFAULT_EMAIL_SETTINGS.orderPlacedSubject,
+      orderPlacedBody: String(body.orderPlacedBody ?? emailStore.settings.orderPlacedBody).trim().slice(0, 2000) || DEFAULT_EMAIL_SETTINGS.orderPlacedBody,
+      orderStatusEnabled: body.orderStatusEnabled !== undefined ? Boolean(body.orderStatusEnabled) : emailStore.settings.orderStatusEnabled,
+      orderStatusSubject: stripHeaderChars(String(body.orderStatusSubject ?? emailStore.settings.orderStatusSubject)).slice(0, 160) || DEFAULT_EMAIL_SETTINGS.orderStatusSubject,
+      orderStatusBody: String(body.orderStatusBody ?? emailStore.settings.orderStatusBody).trim().slice(0, 2000) || DEFAULT_EMAIL_SETTINGS.orderStatusBody,
+      enabledOrderStatuses,
+      updatedAt: new Date().toISOString(),
+      updatedBy: req.user?.email || 'admin',
+    };
+    saveEmailAutomationStore(emailStore);
+
+    res.json({
+      settings: emailStore.settings,
+      provider: getEmailProviderStatus(),
+    });
+  });
+
+  // Admin: Send Test Email strictly to the signed-in admin's own verified email
+  app.post('/api/admin/email-test', requireAdmin, async (req: AuthRequest, res) => {
+    const recipient = stripHeaderChars(req.user?.email || '');
+    if (!isValidEmailAddress(recipient)) {
+      res.status(400).json({ error: 'Your signed-in admin account has no valid email address.' });
+      return;
+    }
+
+    const businessName = emailStore.settings.senderName || "JM's Layout and Printing Services";
+    const subject = `Test Email — ${businessName}`;
+    const textBody = [
+      `Hi ${recipient},`,
+      '',
+      `This is a test email from ${businessName} to confirm your email automation setup is working properly.`,
+      '',
+      `Registry ID: ${siteSealKey.registryId}`,
+      `Sent at: ${new Date().toISOString()}`,
+    ].join('\n');
+
+    const htmlBody = renderBrandedEmailHtml({
+      title: 'Email Automation Test Successful',
+      bodyText: textBody,
+      orderCode: 'TEST-SAMPLE',
+      orderStatus: 'READY FOR PICKUP',
+      paymentStatus: 'PAID',
+      ctaLabel: 'Open Studio Website',
+      ctaUrl: getBaseUrl(req),
+      businessName,
+    });
+
+    const result = await dispatchTransactionalEmail({
+      eventType: 'TEST',
+      recipient,
+      subject,
+      textBody,
+      htmlBody,
+      orderCode: 'TEST-SAMPLE',
+      orderStatus: 'TEST',
+    });
+
+    res.json({ ok: result.status === 'SENT', recipient, ...result });
+  });
+
+  // Admin: Clear Email Delivery Logs
+  app.delete('/api/admin/email-logs', requireAdmin, (_req: AuthRequest, res) => {
+    emailStore.logs = [];
+    saveEmailAutomationStore(emailStore);
+    res.json({ ok: true });
   });
 
   app.use('/api', (_req, res) => {

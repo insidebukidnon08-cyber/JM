@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { BUSINESS_LOGO_URL } from '../data/seedCatalog';
-import { authFetch, parseJsonResponse, signInWithGoogle } from '../lib/firebase';
+import { authFetch, parseJsonResponse } from '../lib/firebase';
 import { formatPhp } from '../lib/firestoreStore';
 import { getColorSwatchHex, getProductSpecOptions } from '../lib/pricing';
 import type { PriceOption, Product, UploadedFileMeta } from '../types';
@@ -31,6 +31,7 @@ interface ServiceOrderModalProps {
   isFavorite?: boolean;
   onToggleFavorite?: (productId: string) => void;
   onClose: () => void;
+  onOpenAuth?: () => void;
   onAddToCart: (params: {
     product: Product;
     quantity: number;
@@ -46,6 +47,7 @@ export function ServiceOrderModal({
   isFavorite = false,
   onToggleFavorite,
   onClose,
+  onOpenAuth,
   onAddToCart,
 }: ServiceOrderModalProps) {
   const [quantity, setQuantity] = useState(1);
@@ -119,16 +121,9 @@ export function ServiceOrderModal({
     }
 
     if (!user) {
-      try {
-        await signInWithGoogle();
-      } catch (err) {
-        setUploadError(
-          err instanceof Error
-            ? err.message
-            : 'Please sign in with Google to upload your design files.',
-        );
-        return;
-      }
+      setUploadError('Please sign in first to upload your design files.');
+      onOpenAuth?.();
+      return;
     }
 
     const toUpload = fileList.slice(0, remainingSlots);

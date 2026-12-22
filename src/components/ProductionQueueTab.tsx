@@ -16,6 +16,7 @@ import {
   type OrderRecord,
   type OrderStatus,
 } from '../types';
+import { authFetch } from '../lib/firebase';
 import { formatPhp, updateConfirmedPickupDateAdmin, updateOrderStatusAdmin } from '../lib/firestoreStore';
 import { orderRequiresProofApproval } from '../lib/pricing';
 
@@ -211,6 +212,21 @@ export function ProductionQueueTab({
         orderStatus: nextStatus,
         paymentStatus: order.paymentStatus,
       });
+      if (order.customerEmail) {
+        void authFetch('/api/email/order-status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            recipientEmail: order.customerEmail,
+            customerName: order.customerName,
+            orderCode: order.orderCode,
+            orderStatus: nextStatus,
+            paymentStatus: order.paymentStatus,
+            totalAmount: order.totalAmount,
+            pickupDate: order.confirmedPickupDate || '',
+          }),
+        }).catch(() => {});
+      }
       onActionMsg(`${order.orderCode} moved to ${nextStatus}.`);
     } catch (err) {
       onActionError(err instanceof Error ? err.message : 'Unable to update order status.');

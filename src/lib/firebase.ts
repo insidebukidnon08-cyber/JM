@@ -1,11 +1,17 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
+  FacebookAuthProvider,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  updateProfile,
 } from 'firebase/auth';
 import {
   getFirestore,
@@ -21,6 +27,10 @@ export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const googleAuthProvider = new GoogleAuthProvider();
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
+export const facebookAuthProvider = new FacebookAuthProvider();
+facebookAuthProvider.addScope('email');
+facebookAuthProvider.addScope('public_profile');
+
 export const signInWithGoogle = async () => {
   try {
     return await signInWithPopup(auth, googleAuthProvider);
@@ -33,6 +43,40 @@ export const signInWithGoogle = async () => {
   }
 };
 export const signInWithGoogleRedirect = () => signInWithRedirect(auth, googleAuthProvider);
+
+export const signInWithFacebook = async () => {
+  try {
+    return await signInWithPopup(auth, facebookAuthProvider);
+  } catch (err: unknown) {
+    const code = typeof err === 'object' && err !== null && 'code' in err ? (err as { code?: string }).code : '';
+    if (code === 'auth/popup-blocked') {
+      return await signInWithRedirect(auth, facebookAuthProvider);
+    }
+    throw err;
+  }
+};
+
+export const signInWithEmail = async (email: string, password: string) => {
+  const cleanEmail = email.trim().toLowerCase();
+  return signInWithEmailAndPassword(auth, cleanEmail, password);
+};
+
+export const registerWithEmail = async (fullName: string, email: string, password: string) => {
+  const cleanName = fullName.trim().slice(0, 100);
+  const cleanEmail = email.trim().toLowerCase();
+  const credential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+  if (cleanName) {
+    await updateProfile(credential.user, { displayName: cleanName }).catch(() => {});
+  }
+  await sendEmailVerification(credential.user).catch(() => {});
+  return credential;
+};
+
+export const sendPasswordReset = async (email: string) => {
+  const cleanEmail = email.trim().toLowerCase();
+  return sendPasswordResetEmail(auth, cleanEmail);
+};
+
 export const logOut = () => signOut(auth);
 
 export async function consumeRedirectSignInResult() {
@@ -95,7 +139,83 @@ export function formatFirebaseAuthError(error: unknown): ParsedAuthError {
       hostname,
       needsAuthorizedDomain: false,
       needsRedirectFallback: false,
-      message: 'Network error while contacting Google Sign-In. Please check your connection and try again.',
+      message: 'Network error while contacting the sign-in service. Please check your connection and try again.',
+    };
+  }
+
+  if (code === 'auth/operation-not-allowed') {
+    return {
+      code,
+      hostname,
+      needsAuthorizedDomain: false,
+      needsRedirectFallback: false,
+      message:
+        'This sign-in method is not enabled yet in Firebase Console → Authentication → Sign-in method.',
+    };
+  }
+
+  if (code === 'auth/email-already-in-use') {
+    return {
+      code,
+      hostname,
+      needsAuthorizedDomain: false,
+      needsRedirectFallback: false,
+      message: 'An account already exists with this email. Please sign in instead or reset your password.',
+    };
+  }
+
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return {
+      code,
+      hostname,
+      needsAuthorizedDomain: false,
+      needsRedirectFallback: false,
+      message: 'Incorrect email or password. Please check your details and try again.',
+    };
+  }
+
+  if (code === 'auth/invalid-email') {
+    return {
+      code,
+      hostname,
+      needsAuthorizedDomain: false,
+      needsRedirectFallback: false,
+      message: 'Please enter a valid email address.',
+    };
+  }
+
+  if (code === 'auth/weak-password') {
+    return {
+      code,
+      hostname,
+      needsAuthorizedDomain: false,
+      needsRedirectFallback: false,
+      message: 'Password must be at least 6 characters long.',
+    };
+  }
+
+  if (code === 'auth/too-many-requests') {
+    return {
+      code,
+      hostname,
+      needsAuthorizedDomain: false,
+      needsRedirectFallback: false,
+      message: 'Too many sign-in attempts. Please wait a few minutes and try again.',
+    };
+  }
+
+  if (code === 'auth/account-exists-with-different-credential') {
+    return {
+      code,
+      hostname,
+      needsAuthorizedDomain: false,
+      needsRedirectFallback: false,
+      message:
+        'This email is already linked to another sign-in method (such as Google or Email/Password). Please sign in using that method instead.',
     };
   }
 

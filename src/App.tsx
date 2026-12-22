@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, CheckCircle2, Download, MessageCircle, Printer, ShoppingBag } from 'lucide-react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { auth, authFetch, consumeRedirectSignInResult, parseJsonResponse, testConnection } from './lib/firebase';
@@ -24,15 +24,29 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar, type ActiveRoute, type ClientNotificationItem } from './components/Navbar';
 import { StorefrontView } from './components/StorefrontView';
-import { ServiceOrderModal } from './components/ServiceOrderModal';
-import { CartDrawer } from './components/CartDrawer';
-import { CheckoutModal } from './components/CheckoutModal';
-import { OrderTrackingView } from './components/OrderTrackingView';
-import { AdminPortal } from './components/AdminPortal';
 import { SeasonalEffects } from './components/SeasonalEffects';
 import { MaintenanceScreen } from './components/MaintenanceScreen';
 import { RestrictedAccountScreen } from './components/RestrictedAccountScreen';
 import { WelcomeScreen } from './components/WelcomeScreen';
+
+const ServiceOrderModal = lazy(() =>
+  import('./components/ServiceOrderModal').then((m) => ({ default: m.ServiceOrderModal })),
+);
+const CartDrawer = lazy(() =>
+  import('./components/CartDrawer').then((m) => ({ default: m.CartDrawer })),
+);
+const CheckoutModal = lazy(() =>
+  import('./components/CheckoutModal').then((m) => ({ default: m.CheckoutModal })),
+);
+const OrderTrackingView = lazy(() =>
+  import('./components/OrderTrackingView').then((m) => ({ default: m.OrderTrackingView })),
+);
+const AdminPortal = lazy(() =>
+  import('./components/AdminPortal').then((m) => ({ default: m.AdminPortal })),
+);
+const CustomerAuthModal = lazy(() =>
+  import('./components/CustomerAuthModal').then((m) => ({ default: m.CustomerAuthModal })),
+);
 import {
   DELIVERY_OPTION_LABELS,
   type BusinessSettings,
@@ -70,6 +84,7 @@ function MainApp() {
   const [products, setProducts] = useState<Product[]>(DEFAULT_PRODUCTS);
   const [promoBanner, setPromoBanner] = useState<PublicPromoBannerInfo | null>(null);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
 
   const [favorites, setFavorites] = useState<string[]>(() => {
     try {
@@ -197,10 +212,19 @@ function MainApp() {
 
     if (user.email && syncedRegisteredUidRef.current !== user.uid) {
       syncedRegisteredUidRef.current = user.uid;
+      const displayName = user.displayName || user.email.split('@')[0] || 'Customer';
       void syncRegisteredAccountOnSignIn({
         uid: user.uid,
-        fullName: user.displayName || user.email.split('@')[0] || 'Customer',
+        fullName: displayName,
         email: user.email,
+      }).then((isNewAccount) => {
+        if (isNewAccount) {
+          void authFetch('/api/email/registered', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: displayName }),
+          }).catch(() => {});
+        }
       });
     }
 
@@ -715,6 +739,7 @@ function MainApp() {
         unreadCount={unreadNotifCount}
         onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
         onNotificationClick={handleNotificationClick}
+        onOpenAuth={() => setAuthModalOpen(true)}
       />
 
       {bannerNotice && (
@@ -771,10 +796,18 @@ function MainApp() {
         )}
 
         {activeRoute === 'orders' && (
+          <Suspense
+            fallback={
+              <div className="max-w-3xl mx-auto px-4 py-16 text-center text-sm text-[#7B6D78]">
+                Loading My Orders...
+              </div>
+            }
+          >
           <OrderTrackingView
             user={user}
             settings={settings}
             onGoToAdmin={() => handleNavigate('admin')}
+            onOpenAuth={() => setAuthModalOpen(true)}
             onReorder={(order: OrderRecord, items: OrderItemRecord[]) => {
               const newItems: CartItem[] = items.map((it, idx) => {
                 const matched = products.find((p) => p.id === it.productId);
@@ -829,9 +862,17 @@ function MainApp() {
               setCartOpen(true);
             }}
           />
+          </Suspense>
         )}
 
         {activeRoute === 'admin' && (
+          <Suspense
+            fallback={
+              <div className="max-w-3xl mx-auto px-4 py-16 text-center text-sm text-[#7B6D78]">
+                Loading Admin Portal...
+              </div>
+            }
+          >
           <AdminPortal
             user={user}
             settings={settings}
@@ -840,6 +881,7 @@ function MainApp() {
             onPromosUpdated={loadPromoBanner}
             onExitAdmin={() => handleNavigate('home')}
           />
+          </Suspense>
         )}
       </main>
 
@@ -1078,58 +1120,83 @@ function MainApp() {
         </div>
       )}
 
-      <ServiceOrderModal
-        product={selectedProduct}
-        user={user}
-        isFavorite={selectedProduct ? favorites.includes(selectedProduct.id) : false}
-        onToggleFavorite={handleToggleFavorite}
-        onClose={() => setSelectedProduct(null)}
-        onAddToCart={handleAddToCart}
-      />
+      {selectedProduct && (
+        <Suspense fallback={null}>
+          <ServiceOrderModal
+            product={selectedProduct}
+            user={user}
+            isFavorite={favorites.includes(selectedProduct.id)}
+            onToggleFavorite={handleToggleFavorite}
+            onClose={() => setSelectedProduct(null)}
+            onAddToCart={handleAddToCart}
+            onOpenAuth={() => setAuthModalOpen(true)}
+          />
+        </Suspense>
+      )}
 
-      <CartDrawer
-        open={cartOpen}
-        onClose={() => setCartOpen(false)}
-        items={cart}
-        settings={settings}
-        onUpdateQuantity={(id, qty) =>
-          setCart((prev) =>
-            prev.map((item) => (item.cartItemId === id ? { ...item, quantity: qty } : item)),
-          )
-        }
-        onUpdateItem={(id, updates) =>
-          setCart((prev) =>
-            prev.map((item) =>
-              item.cartItemId === id
-                ? {
-                    ...item,
-                    quantity: updates.quantity,
-                    specifications: updates.specifications,
-                    uploadedFile: updates.removeFile ? null : item.uploadedFile,
-                    uploadedFiles: updates.removeFile ? [] : item.uploadedFiles,
-                  }
-                : item,
-            ),
-          )
-        }
-        onRemoveItem={(id) =>
-          setCart((prev) => prev.filter((item) => item.cartItemId !== id))
-        }
-        onProceedToCheckout={() => {
-          setCartOpen(false);
-          setCheckoutOpen(true);
-        }}
-      />
+      {cartOpen && (
+        <Suspense fallback={null}>
+          <CartDrawer
+            open={cartOpen}
+            onClose={() => setCartOpen(false)}
+            items={cart}
+            settings={settings}
+            onUpdateQuantity={(id, qty) =>
+              setCart((prev) =>
+                prev.map((item) => (item.cartItemId === id ? { ...item, quantity: qty } : item)),
+              )
+            }
+            onUpdateItem={(id, updates) =>
+              setCart((prev) =>
+                prev.map((item) =>
+                  item.cartItemId === id
+                    ? {
+                        ...item,
+                        quantity: updates.quantity,
+                        specifications: updates.specifications,
+                        uploadedFile: updates.removeFile ? null : item.uploadedFile,
+                        uploadedFiles: updates.removeFile ? [] : item.uploadedFiles,
+                      }
+                    : item,
+                ),
+              )
+            }
+            onRemoveItem={(id) =>
+              setCart((prev) => prev.filter((item) => item.cartItemId !== id))
+            }
+            onProceedToCheckout={() => {
+              setCartOpen(false);
+              setCheckoutOpen(true);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <CheckoutModal
-        open={checkoutOpen}
-        onClose={() => setCheckoutOpen(false)}
-        items={cart}
-        settings={settings}
-        promoBanner={promoBanner}
-        user={user}
-        onOrderCreated={handleOrderCreated}
-      />
+      {checkoutOpen && (
+        <Suspense fallback={null}>
+          <CheckoutModal
+            open={checkoutOpen}
+            onClose={() => setCheckoutOpen(false)}
+            items={cart}
+            settings={settings}
+            promoBanner={promoBanner}
+            user={user}
+            onOrderCreated={handleOrderCreated}
+            onOpenAuth={() => setAuthModalOpen(true)}
+          />
+        </Suspense>
+      )}
+
+      {authModalOpen && (
+        <Suspense fallback={null}>
+          <CustomerAuthModal
+            open={authModalOpen}
+            onClose={() => setAuthModalOpen(false)}
+            businessName={settings.businessName}
+            logoUrl={settings.logoUrl}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
