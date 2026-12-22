@@ -267,19 +267,17 @@ export function OrderTrackingView({
   const handleReuploadReceipt = async (order: OrderRecord, e: ChangeEvent<HTMLInputElement>) => {
     const input = e.currentTarget;
     const file = input.files?.[0];
-    if (!file || !user) {
+    if (!file) {
       input.value = '';
+      return;
+    }
+    if (!user) {
+      input.value = '';
+      setOrdersError('Please sign in with Google to re-upload a receipt for this order.');
       return;
     }
     setOrdersError('');
     setOrdersSuccess('');
-
-    const ext = file.name.split('.').pop()?.toLowerCase() || '';
-    if (!['jpg', 'jpeg', 'png', 'pdf'].includes(ext)) {
-      input.value = '';
-      setOrdersError('Only JPG, PNG, and PDF payment receipts are allowed.');
-      return;
-    }
 
     setUploadingForOrderId(order.id);
     try {
@@ -477,7 +475,7 @@ export function OrderTrackingView({
             }}
             className="pink-btn-primary px-6 py-3 rounded-full text-sm font-medium"
           >
-            Sign In (Username, Facebook, or Google)
+            Sign In (Username or Google)
           </button>
         </div>
       ) : (
@@ -639,7 +637,7 @@ export function OrderTrackingView({
                             <input
                               type="file"
                               disabled={uploadingForOrderId === order.id}
-                              accept=".jpg,.jpeg,.png,.pdf"
+                              accept="image/*,.jpg,.jpeg,.jfif,.png,.webp,.heic,.heif,.pdf"
                               onChange={(e) => handleReuploadReceipt(order, e)}
                               className="sr-only"
                             />

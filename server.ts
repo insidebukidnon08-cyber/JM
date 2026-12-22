@@ -186,7 +186,7 @@ function isSafeOptionalHttpUrl(raw: string): boolean {
 
 function matchesImageMagicBytes(buffer: Buffer, ext: string): boolean {
   if (buffer.length < 12) return false;
-  if (ext === '.jpg' || ext === '.jpeg') {
+  if (ext === '.jpg' || ext === '.jpeg' || ext === '.jfif') {
     return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
   }
   if (ext === '.png') {
@@ -770,9 +770,15 @@ function escapeHtml(input: string): string {
     .replace(/'/g, '&#39;');
 }
 
-const DESIGN_ALLOWED_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.pdf', '.svg', '.ai', '.psd', '.doc', '.docx']);
-const IMAGE_ALLOWED_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
-const RECEIPT_ALLOWED_EXTS = new Set(['.jpg', '.jpeg', '.png', '.pdf']);
+const IMAGE_ALLOWED_EXTS = new Set([
+  '.jpg', '.jpeg', '.jfif', '.png', '.webp', '.gif', '.heic', '.heif', '.bmp', '.avif',
+]);
+const INLINE_SAFE_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.jfif', '.png', '.webp', '.gif', '.bmp', '.avif']);
+const DESIGN_ALLOWED_EXTS = new Set([
+  '.jpg', '.jpeg', '.jfif', '.png', '.webp', '.gif', '.heic', '.heif', '.bmp', '.avif',
+  '.pdf', '.svg', '.ai', '.psd', '.doc', '.docx',
+]);
+const RECEIPT_ALLOWED_EXTS = new Set(['.jpg', '.jpeg', '.jfif', '.png', '.webp', '.heic', '.heif', '.pdf']);
 const AUDIO_ALLOWED_EXTS = new Set(['.mp3', '.ogg', '.wav', '.m4a']);
 
 const uploadMiddleware = multer({
@@ -1571,7 +1577,14 @@ async function startServer() {
       return;
     }
 
-    fs.writeFileSync(targetPath, file.buffer);
+    try {
+      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+      fs.writeFileSync(targetPath, file.buffer);
+    } catch (err) {
+      console.error('Product image write error:', err);
+      res.status(500).json({ error: 'Unable to save product image. Please try again.' });
+      return;
+    }
     res.json({
       fileName: path.basename(file.originalname).slice(0, 180),
       storedName,
@@ -1634,10 +1647,10 @@ async function startServer() {
 
     const ext = path.extname(safeName).toLowerCase();
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    if (IMAGE_ALLOWED_EXTS.has(ext) || AUDIO_ALLOWED_EXTS.has(ext)) {
+    if (INLINE_SAFE_IMAGE_EXTS.has(ext) || AUDIO_ALLOWED_EXTS.has(ext)) {
       res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
     } else {
-      // Force download for SVG/PDF/docs so scripts cannot execute inline
+      // Force download for SVG/PDF/docs/HEIC so scripts cannot execute inline
       res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
     }
     res.sendFile(resolvedPath);
@@ -2759,7 +2772,14 @@ async function startServer() {
         return;
       }
 
-      fs.writeFileSync(targetPath, file.buffer);
+      try {
+        fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+        fs.writeFileSync(targetPath, file.buffer);
+      } catch (err) {
+        console.error('Featured client image write error:', err);
+        res.status(500).json({ error: 'Unable to save client photo. Please try again.' });
+        return;
+      }
       res.json({
         fileName: path.basename(file.originalname).slice(0, 180),
         storedName,
@@ -3784,11 +3804,21 @@ async function startServer() {
     return [];
   }
 
-  function saveJsonArray<T>(filePath: string, data: T[]): void {
+  function saveJsonArray<T>(filePath: string, data: T[]): boolean {
+    const tmpPath = `${filePath}.${crypto.randomUUID().slice(0, 8)}.tmp`;
     try {
-      fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+      fs.renameSync(tmpPath, filePath);
+      return true;
     } catch (err) {
       console.error(`Failed to save ${filePath}:`, err);
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup error
+      }
+      return false;
     }
   }
 
@@ -3796,13 +3826,14 @@ async function startServer() {
   const localOrders = loadJsonArray<LocalOrderRecord>(LOCAL_ORDERS_FILE);
   const localAuthAttempts = new Map<string, { count: number; resetAt: number }>();
   const LOCAL_AUTH_WINDOW_MS = 15 * 60 * 1000;
-  const LOCAL_AUTH_MAX_ATTEMPTS = 8;
+  const LOCAL_AUTH_MAX_ATTEMPTS = 12;
+  const LOCAL_REG_MAX_ATTEMPTS = 30;
 
-  function checkLocalAuthRateLimit(key: string): boolean {
+  function checkLocalAuthRateLimit(key: string, maxAttempts = LOCAL_AUTH_MAX_ATTEMPTS): boolean {
     const now = Date.now();
     const entry = localAuthAttempts.get(key);
     if (!entry || entry.resetAt <= now) return true;
-    return entry.count < LOCAL_AUTH_MAX_ATTEMPTS;
+    return entry.count < maxAttempts;
   }
 
   function recordLocalAuthFailure(key: string): void {
@@ -3823,7 +3854,7 @@ async function startServer() {
     const rawEmail = stripHeaderChars(String(req.body?.email || '')).toLowerCase().slice(0, 160);
 
     const rateKey = `reg:${req.ip || 'unknown'}`;
-    if (!checkLocalAuthRateLimit(rateKey)) {
+    if (!checkLocalAuthRateLimit(rateKey, LOCAL_REG_MAX_ATTEMPTS)) {
       res.status(429).json({ error: 'Too many signup attempts. Please wait a few minutes and try again.' });
       return;
     }
@@ -3862,7 +3893,11 @@ async function startServer() {
     };
 
     localAccounts.push(account);
-    saveJsonArray(LOCAL_ACCOUNTS_FILE, localAccounts);
+    if (!saveJsonArray(LOCAL_ACCOUNTS_FILE, localAccounts)) {
+      localAccounts.pop();
+      res.status(500).json({ error: 'Unable to save your new account right now. Please try again.' });
+      return;
+    }
 
     // Trigger welcome email if optional email was provided and provider is configured
     if (rawEmail && emailStore.settings.welcomeEnabled && !emailStore.sentWelcomeUids.includes(account.uid)) {
@@ -4112,9 +4147,11 @@ async function startServer() {
   // =========================================================
   // Walk-In Quick Print (ONLY Name + Images/PDF, No Sign-In)
   // =========================================================
-  const WALK_IN_ALLOWED_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.pdf']);
+  const WALK_IN_ALLOWED_EXTS = new Set([
+    '.jpg', '.jpeg', '.jfif', '.png', '.webp', '.gif', '.heic', '.heif', '.bmp', '.avif', '.pdf',
+  ]);
   const WALK_IN_MAX_FILE_BYTES = 15 * 1024 * 1024;
-  const WALK_IN_URL_RE = /^\/api\/uploads\/walkin_[a-zA-Z0-9-]+\.(jpg|jpeg|png|webp|pdf)$/;
+  const WALK_IN_URL_RE = /^\/api\/uploads\/walkin_[a-zA-Z0-9-]+\.(jpg|jpeg|jfif|png|webp|gif|heic|heif|bmp|avif|pdf)$/;
 
   interface WalkInFileMeta {
     fileName: string;
@@ -4128,6 +4165,7 @@ async function startServer() {
     id: string;
     queueCode: string;
     customerName: string;
+    services?: string[];
     files: WalkInFileMeta[];
     status: 'WAITING' | 'PRINTING' | 'DONE' | 'CANCELLED';
     createdAt: string;
@@ -4146,8 +4184,8 @@ async function startServer() {
 
   const walkInSubmissions: WalkInSubmissionRecord[] = loadWalkInSubmissions();
 
-  function saveWalkInSubmissions() {
-    saveJsonArray(WALK_IN_FILE, walkInSubmissions);
+  function saveWalkInSubmissions(): boolean {
+    return saveJsonArray(WALK_IN_FILE, walkInSubmissions);
   }
 
   const walkInRateBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -4165,7 +4203,7 @@ async function startServer() {
 
   interface WalkInChunkSession {
     uploadId: string;
-    ip: string;
+    uploadToken: string;
     fileName: string;
     ext: string;
     mimeType: string;
@@ -4175,6 +4213,13 @@ async function startServer() {
     createdAt: number;
   }
   const walkInChunkSessions = new Map<string, WalkInChunkSession>();
+
+  function verifyWalkInChunkToken(expected: string, provided: string): boolean {
+    if (!expected || !provided) return false;
+    const a = Buffer.from(expected, 'utf8');
+    const b = Buffer.from(provided, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
 
   function cleanupExpiredWalkInChunks() {
     const now = Date.now();
@@ -4260,6 +4305,7 @@ async function startServer() {
       return;
     }
     const uploadId = `wichk_${crypto.randomUUID()}`;
+    const uploadToken = crypto.randomBytes(24).toString('hex');
     const tempPath = path.resolve(UPLOADS_TMP_DIR, `${uploadId}.part`);
     if (!tempPath.startsWith(UPLOADS_TMP_DIR + path.sep)) {
       res.status(400).json({ error: 'Invalid upload path.' });
@@ -4276,7 +4322,7 @@ async function startServer() {
     const rawMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().slice(0, 120) : '';
     walkInChunkSessions.set(uploadId, {
       uploadId,
-      ip,
+      uploadToken,
       fileName: safeFileName,
       ext,
       mimeType: rawMime && /^[a-zA-Z0-9.+/-]+$/.test(rawMime) ? rawMime : fallbackMime,
@@ -4285,20 +4331,20 @@ async function startServer() {
       tempPath,
       createdAt: Date.now(),
     });
-    res.status(201).json({ uploadId });
+    res.status(201).json({ uploadId, uploadToken });
   });
 
   app.post('/api/walk-in/chunk', (req, res) => {
     cleanupExpiredWalkInChunks();
-    const ip = String(req.ip || 'unknown');
     const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId.trim() : '';
+    const uploadToken = typeof req.body?.uploadToken === 'string' ? req.body.uploadToken.trim() : '';
     const session = walkInChunkSessions.get(uploadId);
     if (!session) {
       res.status(404).json({ error: 'Upload session expired. Please try again.' });
       return;
     }
-    if (session.ip !== ip) {
-      res.status(403).json({ error: 'Forbidden: Upload session mismatch.' });
+    if (!verifyWalkInChunkToken(session.uploadToken, uploadToken)) {
+      res.status(403).json({ error: 'Forbidden: Invalid upload session token.' });
       return;
     }
     const chunkIndex = Number(req.body?.chunkIndex);
@@ -4339,15 +4385,15 @@ async function startServer() {
 
   app.post('/api/walk-in/chunk-complete', (req, res) => {
     cleanupExpiredWalkInChunks();
-    const ip = String(req.ip || 'unknown');
     const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId.trim() : '';
+    const uploadToken = typeof req.body?.uploadToken === 'string' ? req.body.uploadToken.trim() : '';
     const session = walkInChunkSessions.get(uploadId);
     if (!session) {
       res.status(404).json({ error: 'Upload session expired. Please try again.' });
       return;
     }
-    if (session.ip !== ip) {
-      res.status(403).json({ error: 'Forbidden: Upload session mismatch.' });
+    if (!verifyWalkInChunkToken(session.uploadToken, uploadToken)) {
+      res.status(403).json({ error: 'Forbidden: Invalid upload session token.' });
       return;
     }
     const totalChunks = Number(req.body?.totalChunks);
@@ -4397,6 +4443,19 @@ async function startServer() {
       return;
     }
 
+    const rawServices = Array.isArray(req.body?.services) ? req.body.services : [];
+    const services = Array.from(
+      new Set(
+        rawServices
+          .map((s: unknown) => String(s || '').trim().replace(/\s+/g, ' ').slice(0, 120))
+          .filter(Boolean),
+      ),
+    ).slice(0, 10) as string[];
+    if (services.length === 0) {
+      res.status(400).json({ error: 'Please choose at least one service first.' });
+      return;
+    }
+
     const customerName = String(req.body?.customerName || '').trim().replace(/\s+/g, ' ').slice(0, 100);
     if (!customerName) {
       res.status(400).json({ error: 'Please enter your name.' });
@@ -4432,6 +4491,7 @@ async function startServer() {
       id: `wi_${crypto.randomUUID().slice(0, 12)}`,
       queueCode,
       customerName,
+      services,
       files: cleanFiles,
       status: 'WAITING',
       createdAt: now,
@@ -4440,7 +4500,11 @@ async function startServer() {
 
     walkInSubmissions.unshift(record);
     if (walkInSubmissions.length > 500) walkInSubmissions.splice(500);
-    saveWalkInSubmissions();
+    if (!saveWalkInSubmissions()) {
+      walkInSubmissions.shift();
+      res.status(500).json({ error: 'Unable to save your walk-in request right now. Please try again.' });
+      return;
+    }
 
     res.status(201).json({ submission: record });
   });
@@ -4478,7 +4542,7 @@ async function startServer() {
     saveWalkInSubmissions();
     for (const f of removed.files) {
       const safe = path.basename(f.storedName || '');
-      if (/^walkin_[a-zA-Z0-9-]+\.(jpg|jpeg|png|webp|pdf)$/.test(safe)) {
+      if (/^walkin_[a-zA-Z0-9-]+\.(jpg|jpeg|jfif|png|webp|gif|heic|heif|bmp|avif|pdf)$/.test(safe)) {
         const resolved = path.resolve(UPLOADS_DIR, safe);
         if (resolved.startsWith(UPLOADS_DIR + path.sep)) {
           try {
@@ -4490,6 +4554,312 @@ async function startServer() {
       }
     }
     res.json({ deleted: true });
+  });
+
+  // --- 24/7 AI Customer Support Chatbot (Gemini Helium) ---
+  const SUPPORT_CHAT_WINDOW_MS = 60 * 1000;
+  const SUPPORT_CHAT_MAX_REQUESTS = 25;
+  const supportChatRateMap = new Map<string, { count: number; resetAt: number }>();
+
+  function checkSupportChatRateLimit(ip: string): boolean {
+    const now = Date.now();
+    if (supportChatRateMap.size > 2000) {
+      for (const [key, entry] of supportChatRateMap) {
+        if (now > entry.resetAt) supportChatRateMap.delete(key);
+      }
+    }
+    const existing = supportChatRateMap.get(ip);
+    if (!existing || now > existing.resetAt) {
+      supportChatRateMap.set(ip, { count: 1, resetAt: now + SUPPORT_CHAT_WINDOW_MS });
+      return true;
+    }
+    if (existing.count >= SUPPORT_CHAT_MAX_REQUESTS) return false;
+    existing.count += 1;
+    return true;
+  }
+
+  function sanitizeSupportText(val: unknown, maxLen: number): string {
+    return typeof val === 'string' ? val.replace(/\0/g, '').trim().slice(0, maxLen) : '';
+  }
+
+  function buildSupportSystemInstruction(rawContext: unknown): string {
+    const ctx =
+      rawContext && typeof rawContext === 'object' ? (rawContext as Record<string, unknown>) : {};
+    const businessName =
+      sanitizeSupportText(ctx.businessName, 120) || "JM's Layout and Printing Services";
+    const tagline = sanitizeSupportText(ctx.tagline, 180);
+    const address = sanitizeSupportText(ctx.businessAddress, 240);
+    const contactNumber = sanitizeSupportText(ctx.contactNumber, 60);
+    const email = sanitizeSupportText(ctx.email, 120);
+    const businessHours = sanitizeSupportText(ctx.businessHours, 120);
+    const facebookPage = sanitizeSupportText(ctx.facebookPage, 200);
+    const messengerName = sanitizeSupportText(ctx.messengerName, 120);
+    const messengerUrl = sanitizeSupportText(ctx.messengerUrl, 200);
+    const pickupLocation = sanitizeSupportText(ctx.pickupLocation, 200);
+
+    const fees: string[] = [];
+    if (ctx.pickupEnabled === true) fees.push('Store Pickup: Free');
+    if (ctx.deliveryEnabled === true) {
+      const dominorogFee = Number(ctx.dominorogFee);
+      const bacusanonFee = Number(ctx.bacusanonFee);
+      const localFee = Number(ctx.localDeliveryFee ?? ctx.deliveryFee);
+      const freeThreshold = Number(ctx.freeDeliveryThreshold);
+      if (Number.isFinite(dominorogFee) && dominorogFee >= 0) {
+        fees.push(`Around Dominorog delivery: ₱${dominorogFee}`);
+      }
+      if (Number.isFinite(bacusanonFee) && bacusanonFee >= 0) {
+        fees.push(`Around Bacusanon delivery: ₱${bacusanonFee}`);
+      }
+      if (Number.isFinite(localFee) && localFee >= 0) {
+        fees.push(`Local Delivery: ₱${localFee}`);
+      }
+      if (Number.isFinite(freeThreshold) && freeThreshold > 0) {
+        fees.push(`Free delivery on orders ₱${freeThreshold} and above`);
+      }
+    }
+    if (ctx.meetupEnabled === true) fees.push('Meet-Up with Seller: Available');
+    if (ctx.jntEnabled === true) fees.push('J&T Express shipping: Available (fee confirmed by seller)');
+    if (ctx.designFeeEnabled === true && Number.isFinite(Number(ctx.designFeeAmount))) {
+      fees.push(`Custom Layout/Design fee: ₱${Number(ctx.designFeeAmount)}`);
+    }
+    if (ctx.rushOrderEnabled === true && Number.isFinite(Number(ctx.rushOrderFee))) {
+      fees.push(`Rush order fee: ₱${Number(ctx.rushOrderFee)}`);
+    }
+
+    const payments: string[] = [];
+    if (ctx.gcashEnabled === true) {
+      const acct = sanitizeSupportText(ctx.gcashAccountName, 80);
+      payments.push(`GCash${acct ? ` (${acct})` : ''}`);
+    }
+    if (ctx.maribankEnabled === true) {
+      const acct = sanitizeSupportText(ctx.maribankAccountName, 80);
+      payments.push(`MariBank${acct ? ` (${acct})` : ''}`);
+    }
+    if (ctx.pickupEnabled === true) payments.push('Cash on Pickup (Store Pickup)');
+    if (ctx.codEnabled === true) payments.push('Cash on Delivery (COD)');
+
+    const bulkTiers = Array.isArray(ctx.bulkDiscountTiers)
+      ? ctx.bulkDiscountTiers
+          .slice(0, 8)
+          .map((t) => {
+            if (!t || typeof t !== 'object') return '';
+            const rec = t as Record<string, unknown>;
+            const minQty = Number(rec.minQty);
+            const pct = Number(rec.discountPercent);
+            if (!Number.isFinite(minQty) || !Number.isFinite(pct) || minQty <= 0 || pct <= 0) {
+              return '';
+            }
+            return `${minQty}+ pcs: ${pct}% off`;
+          })
+          .filter(Boolean)
+      : [];
+
+    const services = Array.isArray(ctx.services)
+      ? ctx.services
+          .slice(0, 60)
+          .map((item) => {
+            if (!item || typeof item !== 'object') return '';
+            const s = item as Record<string, unknown>;
+            const name = sanitizeSupportText(s.name, 100);
+            if (!name) return '';
+            const category = sanitizeSupportText(s.categoryName, 60);
+            const price = Number(s.basePrice);
+            const unit = sanitizeSupportText(s.unitLabel, 30) || 'pc';
+            const turnaround = sanitizeSupportText(s.turnaround, 60);
+            const minQty = Number(s.minOrderQty);
+            const priceOpts = Array.isArray(s.priceOptions)
+              ? s.priceOptions
+                  .slice(0, 12)
+                  .map((o) => {
+                    if (!o || typeof o !== 'object') return '';
+                    const opt = o as Record<string, unknown>;
+                    const lbl = sanitizeSupportText(opt.label, 60);
+                    const op = Number(opt.price);
+                    return lbl && Number.isFinite(op) ? `${lbl} ₱${op}` : '';
+                  })
+                  .filter(Boolean)
+                  .join(', ')
+              : '';
+            const parts = [`- ${name}${category ? ` [${category}]` : ''}`];
+            if (Number.isFinite(price)) parts.push(`₱${price}/${unit}`);
+            if (minQty > 1) parts.push(`Min qty: ${minQty}`);
+            if (turnaround) parts.push(`Turnaround: ${turnaround}`);
+            if (priceOpts) parts.push(`Options: ${priceOpts}`);
+            return parts.join(' | ');
+          })
+          .filter(Boolean)
+      : [];
+
+    const promoLine = sanitizeSupportText(ctx.promoSummary, 240);
+
+    const lines = [
+      `You are the friendly, reliable 24/7 Customer Support Assistant for "${businessName}".`,
+      tagline ? `Shop tagline: ${tagline}` : '',
+      'Your role is to help customers anytime (day or night) with clear, accurate, concise answers about our printing & layout services, prices, ordering, walk-in printing, payments, delivery/pickup, file uploads, accounts, and order tracking.',
+      'Language rule: Reply naturally in the same language the customer uses (English, Tagalog/Filipino, Taglish, or Bisaya/Cebuano). Be warm, polite, and easy to scan (short paragraphs or bullet points; avoid walls of text).',
+      'Formatting rule: Keep answers concise (usually 2–6 short lines unless listing services/prices). Use simple **bold** for key terms/prices and bullet lines starting with "- ".',
+      '',
+      'Shop details (use ONLY these facts; never invent prices, hours, policies, or discounts):',
+      address ? `- Address: ${address}` : '',
+      pickupLocation ? `- Pickup Location: ${pickupLocation}` : '',
+      businessHours ? `- Shop Hours: ${businessHours}` : '',
+      contactNumber ? `- Contact Number: ${contactNumber}` : '',
+      email ? `- Email: ${email}` : '',
+      facebookPage ? `- Facebook Page: ${facebookPage}` : '',
+      messengerUrl
+        ? `- Messenger Support: ${messengerName ? `${messengerName} — ` : ''}${messengerUrl}`
+        : '',
+      payments.length ? `- Accepted Payments: ${payments.join(', ')}` : '',
+      fees.length ? `- Fulfillment & Fees: ${fees.join('; ')}` : '',
+      bulkTiers.length ? `- Bulk Discounts: ${bulkTiers.join(', ')}` : '',
+      promoLine ? `- Active Promo: ${promoLine}` : '',
+      '',
+      'How our website works (guide customers step by step when asked):',
+      '- Walk-In Print: Tap "Walk-In" from the site. Step 1: Choose at least one printing service (search or filter by category). Step 2: Enter only your Name and upload your image(s) or PDF file(s). You receive a queue code (WI-XXXX) to show at the counter. No account or login is needed for walk-in.',
+      '- Online Order: Browse Printing Services, pick a service, set quantity/specs, upload your design files (JPG, PNG, WEBP, HEIC, GIF, PDF, etc.), add to cart, and check out. Sign in with Google or a Username & Password account (free to register).',
+      '- Uploading files: Supports JPG, JPEG, JFIF, PNG, WEBP, GIF, HEIC/HEIF, BMP, AVIF, and PDF. Large photos are automatically compressed for faster mobile uploads.',
+      '- Tracking & Layout Approval: Visit "My Orders" to check order status, approve layout drafts, or request revisions.',
+      '- Account Help: Customers can sign in or create an account using Google or Username & Password (usernames have no spaces). Never ask for a customer password, OTP, or verification code.',
+      '',
+      'Important accuracy & escalation rules:',
+      '- You cannot view private customer accounts, live order databases, or confirm GCash/MariBank payments directly in chat.',
+      `- If a customer asks to check a specific order code, verify a payment receipt, negotiate a custom quote, request an urgent deadline, or resolve an issue that needs staff action, politely direct them to "My Orders" (for live status) or to message our team on Messenger${messengerUrl ? ` (${messengerUrl})` : ''}${contactNumber ? ` or call/text ${contactNumber}` : ''}.`,
+      '- If a service or price is not listed in the catalog below, say you can help connect them to our team on Messenger for an exact quote rather than guessing.',
+      services.length ? `\nActive Services & Pricing Catalog:\n${services.join('\n')}` : '',
+    ];
+
+    return lines.filter(Boolean).join('\n');
+  }
+
+  function extractInteractionText(interaction: unknown): string {
+    if (!interaction || typeof interaction !== 'object') return '';
+    const rec = interaction as {
+      output_text?: unknown;
+      steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+    };
+    if (typeof rec.output_text === 'string' && rec.output_text.trim()) {
+      return rec.output_text.trim();
+    }
+    if (Array.isArray(rec.steps)) {
+      let combined = '';
+      for (const step of rec.steps) {
+        if (step?.type === 'model_output' && Array.isArray(step.content)) {
+          for (const part of step.content) {
+            if (part?.type === 'text' && typeof part.text === 'string') {
+              combined += part.text;
+            }
+          }
+        }
+      }
+      return combined.trim();
+    }
+    return '';
+  }
+
+  app.post('/api/support/chat', async (req, res) => {
+    const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
+    if (!checkSupportChatRateLimit(clientIp)) {
+      res.status(429).json({
+        error: 'You are sending messages a bit too quickly. Please wait a moment and try again.',
+      });
+      return;
+    }
+
+    const message = sanitizeSupportText(req.body?.message, 1200);
+    if (!message) {
+      res.status(400).json({ error: 'Please type a message first.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: '24/7 AI support is temporarily unavailable. Please reach us on Messenger.',
+      });
+      return;
+    }
+
+    const rawHistory: unknown[] = Array.isArray(req.body?.history) ? req.body.history : [];
+    const safeHistory: Array<{ role: 'user' | 'assistant'; text: string }> = rawHistory
+      .slice(-18)
+      .map((item: unknown): { role: 'user' | 'assistant'; text: string } | null => {
+        if (!item || typeof item !== 'object') return null;
+        const entry = item as Record<string, unknown>;
+        const role = entry.role === 'assistant' ? 'assistant' : entry.role === 'user' ? 'user' : null;
+        const text = sanitizeSupportText(entry.text, 1600);
+        if (!role || !text) return null;
+        return { role, text };
+      })
+      .filter((x): x is { role: 'user' | 'assistant'; text: string } => x !== null);
+
+    // Ensure conversation replay starts on a user turn when possible
+    while (safeHistory.length > 0 && safeHistory[0].role !== 'user') {
+      safeHistory.shift();
+    }
+
+    const inputSteps: Array<
+      | { type: 'user_input'; content: Array<{ type: 'text'; text: string }> }
+      | { type: 'model_output'; content: Array<{ type: 'text'; text: string }> }
+    > = [
+      ...safeHistory.map((turn) =>
+        turn.role === 'user'
+          ? { type: 'user_input' as const, content: [{ type: 'text' as const, text: turn.text }] }
+          : { type: 'model_output' as const, content: [{ type: 'text' as const, text: turn.text }] },
+      ),
+      { type: 'user_input', content: [{ type: 'text', text: message }] },
+    ];
+
+    const systemInstruction = buildSupportSystemInstruction(req.body?.shopContext);
+
+    const runCall = () =>
+      ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction: systemInstruction,
+        generation_config: { thinking_level: 'low' },
+        input: inputSteps,
+      });
+
+    try {
+      let interaction: unknown;
+      try {
+        interaction = await runCall();
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        const transient = /\b(502|503|504|ETIMEDOUT|ECONNRESET|fetch failed|UNAVAILABLE)\b/i.test(msg);
+        if (!transient) throw firstErr;
+        await new Promise((r) => setTimeout(r, 350));
+        interaction = await runCall();
+      }
+
+      const reply = extractInteractionText(interaction);
+      if (!reply) {
+        res.status(502).json({
+          error: 'Could not generate a response right now. Please try asking again.',
+        });
+        return;
+      }
+
+      res.json({ reply });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.error('Support chat Gemini error:', errMsg);
+      if (/RESOURCE_EXHAUSTED|\b429\b/i.test(errMsg)) {
+        res.status(429).json({
+          error: 'Support chat is busy right now. Please try again in a few seconds.',
+        });
+        return;
+      }
+      if (/API_KEY_INVALID|PERMISSION_DENIED|\b403\b/i.test(errMsg)) {
+        res.status(503).json({
+          error: '24/7 AI support is temporarily unavailable. Please message us on Messenger.',
+        });
+        return;
+      }
+      res.status(502).json({
+        error: 'Unable to reach 24/7 support right now. Please try again in a moment.',
+      });
+    }
   });
 
   app.use('/api', (_req, res) => {

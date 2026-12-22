@@ -22,6 +22,7 @@ interface WalkInSubmission {
   id: string;
   queueCode: string;
   customerName: string;
+  services?: string[];
   files: Array<{
     fileName: string;
     storedName: string;
@@ -356,7 +357,7 @@ export function WalkInQrTab({ settings, onActionMsg, onActionError }: WalkInQrTa
               Walk-In Prints ({submissions.filter((s) => s.status !== 'DONE' && s.status !== 'CANCELLED').length} active)
             </h3>
             <p className="text-xs text-[#6E606B]">
-              Customers who choose <strong>WALK IN</strong> send only their name and images here.
+              Customers who choose <strong>WALK IN</strong> pick their service(s) first, then send their name and images here.
             </p>
           </div>
           <button
@@ -445,6 +446,20 @@ export function WalkInQrTab({ settings, onActionMsg, onActionError }: WalkInQrTa
                       </button>
                     </div>
                   </div>
+
+                  {item.services && item.services.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {item.services.map((serviceName) => (
+                        <span
+                          key={serviceName}
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FFF5F8] border border-[#F8A8C5] text-[#F43F78] text-[11px] font-semibold"
+                        >
+                          <Printer className="w-3 h-3 shrink-0" />
+                          <span>{serviceName}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap gap-2.5">
                     {item.files.map((f, idx) => (

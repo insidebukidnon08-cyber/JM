@@ -1,7 +1,6 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   createUserWithEmailAndPassword,
-  FacebookAuthProvider,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
@@ -28,10 +27,6 @@ export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const googleAuthProvider = new GoogleAuthProvider();
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const facebookAuthProvider = new FacebookAuthProvider();
-facebookAuthProvider.addScope('email');
-facebookAuthProvider.addScope('public_profile');
-
 export const signInWithGoogle = async () => {
   try {
     return await signInWithPopup(auth, googleAuthProvider);
@@ -44,18 +39,6 @@ export const signInWithGoogle = async () => {
   }
 };
 export const signInWithGoogleRedirect = () => signInWithRedirect(auth, googleAuthProvider);
-
-export const signInWithFacebook = async () => {
-  try {
-    return await signInWithPopup(auth, facebookAuthProvider);
-  } catch (err: unknown) {
-    const code = typeof err === 'object' && err !== null && 'code' in err ? (err as { code?: string }).code : '';
-    if (code === 'auth/popup-blocked') {
-      return await signInWithRedirect(auth, facebookAuthProvider);
-    }
-    throw err;
-  }
-};
 
 export const signInWithEmail = async (email: string, password: string) => {
   const cleanEmail = email.trim().toLowerCase();
@@ -291,15 +274,41 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
-  await auth.authStateReady();
-  const user = auth.currentUser;
-  let token = '';
-  if (user) {
-    token = await user.getIdToken();
-  } else {
-    token = getLocalAuthToken() || '';
+export async function resolveAuthTokenFast(forceRefresh = false): Promise<string> {
+  const getCurrentFirebaseUser = () => auth.currentUser;
+  const initialUser = getCurrentFirebaseUser();
+  if (initialUser) {
+    try {
+      return await initialUser.getIdToken(forceRefresh);
+    } catch {
+      const localFallback = getLocalAuthToken();
+      if (localFallback) return localFallback;
+      throw new Error('Your sign-in session expired. Please sign in again.');
+    }
   }
+  const existingLocal = getLocalAuthToken();
+  if (existingLocal) return existingLocal;
+
+  await Promise.race([
+    auth.authStateReady().catch(() => undefined),
+    new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+  ]);
+
+  const readyUser = getCurrentFirebaseUser();
+  if (readyUser) {
+    try {
+      return await readyUser.getIdToken(forceRefresh);
+    } catch {
+      const localFallback = getLocalAuthToken();
+      if (localFallback) return localFallback;
+      throw new Error('Your sign-in session expired. Please sign in again.');
+    }
+  }
+  return getLocalAuthToken() || '';
+}
+
+export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const token = await resolveAuthTokenFast(false);
   if (!token) {
     throw new Error('Please sign in to continue.');
   }

@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { authFetch, parseJsonResponse } from '../lib/firebase';
+import { uploadAdminImageFile } from '../lib/uploadFile';
 import type { FeaturedClient } from '../types';
 
 interface FeaturedClientsTabProps {
@@ -149,32 +150,10 @@ export function FeaturedClientsTab({
 
   const uploadPhotoFile = async (file: File) => {
     setFormError('');
-    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
-    if (!allowedTypes.includes(file.type)) {
-      setFormError('Only JPG, PNG, and WEBP image files are allowed.');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setFormError('Photo must be 5MB or smaller.');
-      return;
-    }
-
-    const formData = new FormData();
-    formData.append('file', file);
     setUploading(true);
     try {
-      const resp = await authFetch('/api/uploads/featured-client-image', {
-        method: 'POST',
-        body: formData,
-      });
-      const json = await parseJsonResponse<{ fileUrl?: string; error?: string }>(
-        resp,
-        'Photo upload failed.',
-      );
-      if (!resp.ok || !json?.fileUrl) {
-        throw new Error(json?.error || 'Photo upload failed.');
-      }
-      setForm((prev) => ({ ...prev, imageUrl: json.fileUrl! }));
+      const uploaded = await uploadAdminImageFile(file, '/api/uploads/featured-client-image');
+      setForm((prev) => ({ ...prev, imageUrl: uploaded.fileUrl }));
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Photo upload failed.');
     } finally {
@@ -183,9 +162,15 @@ export function FeaturedClientsTab({
   };
 
   const handleFileInput = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (file) void uploadPhotoFile(file);
+    const input = e.currentTarget;
+    const file = input.files?.[0];
+    if (!file) {
+      input.value = '';
+      return;
+    }
+    void uploadPhotoFile(file).finally(() => {
+      input.value = '';
+    });
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {

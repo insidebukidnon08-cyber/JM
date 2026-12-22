@@ -349,7 +349,7 @@ export function Navbar({
                         <Bell className="w-5 h-5" />
                       </div>
                       <p className="text-xs text-[#89818A] leading-relaxed">
-                        Sign in with Username &amp; Password, Facebook, or Google to track your print orders and receive updates.
+                        Sign in with Username &amp; Password or Google to track your print orders and receive updates.
                       </p>
                       <button
                         type="button"

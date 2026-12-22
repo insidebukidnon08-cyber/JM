@@ -677,7 +677,7 @@ export function ServiceOrderModal({
                     type="file"
                     multiple
                     disabled={uploading}
-                    accept=".jpg,.jpeg,.png,.webp,.pdf,.svg,.ai,.psd,.doc,.docx"
+                    accept="image/*,.jpg,.jpeg,.jfif,.png,.webp,.gif,.heic,.heif,.pdf,.svg,.ai,.psd,.doc,.docx"
                     onChange={handleFileChange}
                     className="sr-only"
                   />

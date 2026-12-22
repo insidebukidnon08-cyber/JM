@@ -401,7 +401,7 @@ export function CheckoutModal({
     if (!user) {
       setPromoError(
         localUser
-          ? 'Promo codes require a Facebook or Google sign-in.'
+          ? 'Promo codes require a Google sign-in.'
           : 'Please sign in first to apply a promo code.',
       );
       return;
@@ -479,16 +479,6 @@ export function CheckoutModal({
     }
 
     const toUpload = selected.slice(0, remainingSlots);
-    const allowedExt = new Set(['jpg', 'jpeg', 'png', 'webp', 'pdf', 'svg', 'ai', 'psd', 'doc', 'docx']);
-    const invalid = toUpload.find((f) => {
-      const ext = f.name.split('.').pop()?.toLowerCase() || '';
-      return !allowedExt.has(ext);
-    });
-    if (invalid) {
-      input.value = '';
-      setError(`Unsupported file type: ${invalid.name}. Please upload JPG, PNG, PDF, SVG, AI, PSD, or DOC files.`);
-      return;
-    }
 
     if (!isSignedIn) {
       input.value = '';
@@ -518,13 +508,6 @@ export function CheckoutModal({
     const file = input.files?.[0];
     if (!file) return;
     setError('');
-
-    const ext = file.name.split('.').pop()?.toLowerCase() || '';
-    if (!['jpg', 'jpeg', 'png', 'pdf'].includes(ext)) {
-      input.value = '';
-      setError('Only JPG, PNG, and PDF payment receipts are allowed.');
-      return;
-    }
 
     if (!isSignedIn) {
       input.value = '';
@@ -961,7 +944,7 @@ export function CheckoutModal({
                         Sign in to place your order
                       </p>
                       <p className="text-xs text-[#89818A] mt-0.5">
-                        Sign in with Username &amp; Password, Facebook, or Google to save your order and track live status.
+                        Sign in with Username &amp; Password or Google to save your order and track live status.
                       </p>
                     </div>
                     <button
@@ -1217,7 +1200,7 @@ export function CheckoutModal({
                         type="file"
                         multiple
                         disabled={uploadingDesign}
-                        accept=".jpg,.jpeg,.png,.webp,.pdf,.svg,.ai,.psd,.doc,.docx"
+                        accept="image/*,.jpg,.jpeg,.jfif,.png,.webp,.gif,.heic,.heif,.pdf,.svg,.ai,.psd,.doc,.docx"
                         onChange={handleGeneralFilesUpload}
                         className="sr-only"
                       />
@@ -1825,7 +1808,7 @@ export function CheckoutModal({
                           <input
                             type="file"
                             disabled={uploadingReceipt}
-                            accept=".jpg,.jpeg,.png,.pdf"
+                            accept="image/*,.jpg,.jpeg,.jfif,.png,.webp,.heic,.heif,.pdf"
                             onChange={handleReceiptUpload}
                             className="sr-only"
                           />

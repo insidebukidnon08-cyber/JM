@@ -57,6 +57,9 @@ const CustomerAuthModal = lazy(() =>
 const WalkInPrintModal = lazy(() =>
   import('./components/WalkInPrintModal').then((m) => ({ default: m.WalkInPrintModal })),
 );
+const SupportChatWidget = lazy(() =>
+  import('./components/SupportChatWidget').then((m) => ({ default: m.SupportChatWidget })),
+);
 import {
   DELIVERY_OPTION_LABELS,
   type BusinessSettings,
@@ -968,7 +971,7 @@ function MainApp() {
 
       {/* Animated Cart / Favorite Notification Toast */}
       {toastMsg && (
-        <div className="fixed bottom-22 md:bottom-6 right-4 sm:right-6 z-50 animate-toast-pop">
+        <div className="fixed bottom-36 md:bottom-22 right-4 sm:right-6 z-50 animate-toast-pop">
           <div className="flex items-center gap-2.5 px-4 py-3 rounded-full bg-[#29232A] text-white text-xs font-medium shadow-xl">
             <ShoppingBag className="w-4 h-4 text-[#F8A8C5]" />
             <span>{toastMsg}</span>
@@ -1237,6 +1240,8 @@ function MainApp() {
             }}
             businessName={settings.businessName}
             logoUrl={settings.logoUrl}
+            products={products}
+            categories={categories}
           />
         </Suspense>
       )}
@@ -1248,6 +1253,20 @@ function MainApp() {
             onClose={() => setAuthModalOpen(false)}
             businessName={settings.businessName}
             logoUrl={settings.logoUrl}
+          />
+        </Suspense>
+      )}
+
+      {activeRoute !== 'admin' && !walkInOpen && !checkoutOpen && !cartOpen && !selectedProduct && !authModalOpen && !confirmationOrder && (
+        <Suspense fallback={null}>
+          <SupportChatWidget
+            settings={settings}
+            products={products}
+            promoBanner={promoBanner}
+            messengerUrl={messengerUrl}
+            messengerName={messengerName}
+            onOpenWalkIn={() => setWalkInOpen(true)}
+            onNavigateOrders={() => handleNavigate('orders')}
           />
         </Suspense>
       )}

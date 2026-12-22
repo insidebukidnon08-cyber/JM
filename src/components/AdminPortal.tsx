@@ -54,7 +54,7 @@ import {
   signInWithGoogleRedirect,
   type ParsedAuthError,
 } from '../lib/firebase';
-import { uploadCustomerFile } from '../lib/uploadFile';
+import { uploadAdminImageFile, uploadCustomerFile } from '../lib/uploadFile';
 import {
   applyCustomOrderPricingAdmin,
   approveOrderPaymentAdmin,
@@ -1322,26 +1322,20 @@ export function AdminPortal({
   };
 
   const handleProductImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !editingProduct) return;
-    const formData = new FormData();
-    formData.append('file', file);
+    const input = e.currentTarget;
+    const file = input.files?.[0];
+    if (!file || !editingProduct) {
+      input.value = '';
+      return;
+    }
     setUploadingProdImg(true);
     try {
-      const resp = await authFetch('/api/uploads/product-image', {
-        method: 'POST',
-        body: formData,
-      });
-      const json = await parseJsonResponse<{ error?: string; fileUrl: string }>(
-        resp,
-        'Image upload failed because the upload server is unavailable.',
-      );
-      if (!resp.ok || !json) throw new Error(json?.error || 'Image upload failed');
-      setEditingProduct((prev) => (prev ? { ...prev, imageUrl: json.fileUrl } : null));
+      const uploaded = await uploadAdminImageFile(file, '/api/uploads/product-image');
+      setEditingProduct((prev) => (prev ? { ...prev, imageUrl: uploaded.fileUrl } : null));
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to upload product image');
     } finally {
+      input.value = '';
       setUploadingProdImg(false);
     }
   };
@@ -1655,26 +1649,20 @@ export function AdminPortal({
   };
 
   const handleLogoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    const formData = new FormData();
-    formData.append('file', file);
+    const input = e.currentTarget;
+    const file = input.files?.[0];
+    if (!file) {
+      input.value = '';
+      return;
+    }
     setUploadingLogo(true);
     try {
-      const resp = await authFetch('/api/uploads/product-image', {
-        method: 'POST',
-        body: formData,
-      });
-      const json = await parseJsonResponse<{ error?: string; fileUrl: string }>(
-        resp,
-        'Logo upload failed because the upload server is unavailable.',
-      );
-      if (!resp.ok || !json) throw new Error(json?.error || 'Logo upload failed');
-      setSettingsForm((prev) => ({ ...prev, logoUrl: json.fileUrl }));
+      const uploaded = await uploadAdminImageFile(file, '/api/uploads/product-image');
+      setSettingsForm((prev) => ({ ...prev, logoUrl: uploaded.fileUrl }));
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to upload logo');
     } finally {
+      input.value = '';
       setUploadingLogo(false);
     }
   };
