@@ -54,6 +54,9 @@ const AdminPortal = lazy(() =>
 const CustomerAuthModal = lazy(() =>
   import('./components/CustomerAuthModal').then((m) => ({ default: m.CustomerAuthModal })),
 );
+const WalkInPrintModal = lazy(() =>
+  import('./components/WalkInPrintModal').then((m) => ({ default: m.WalkInPrintModal })),
+);
 import {
   DELIVERY_OPTION_LABELS,
   type BusinessSettings,
@@ -93,6 +96,7 @@ function MainApp() {
   const [promoBanner, setPromoBanner] = useState<PublicPromoBannerInfo | null>(null);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [walkInOpen, setWalkInOpen] = useState(false);
 
   const [favorites, setFavorites] = useState<string[]>(() => {
     try {
@@ -743,6 +747,10 @@ function MainApp() {
           settings={settings}
           theme={activeTheme}
           onEnterHome={handleEnterHome}
+          onChooseWalkIn={() => {
+            handleEnterHome();
+            setWalkInOpen(true);
+          }}
           onOpenAdmin={() => {
             handleEnterHome();
             handleNavigate('admin');
@@ -816,6 +824,7 @@ function MainApp() {
             onSelectProduct={(p) => setSelectedProduct(p)}
             onQuickAddToCart={handleQuickAddToCart}
             onOpenCheckout={() => setCheckoutOpen(true)}
+            onOpenWalkIn={() => setWalkInOpen(true)}
           />
         )}
 
@@ -1210,6 +1219,24 @@ function MainApp() {
             localUser={user ? null : localUser}
             onOrderCreated={handleOrderCreated}
             onOpenAuth={() => setAuthModalOpen(true)}
+            onSwitchToWalkIn={() => {
+              setCheckoutOpen(false);
+              setWalkInOpen(true);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {walkInOpen && (
+        <Suspense fallback={null}>
+          <WalkInPrintModal
+            open={walkInOpen}
+            onClose={() => setWalkInOpen(false)}
+            onSwitchToOrder={() => {
+              setWalkInOpen(false);
+            }}
+            businessName={settings.businessName}
+            logoUrl={settings.logoUrl}
           />
         </Suspense>
       )}

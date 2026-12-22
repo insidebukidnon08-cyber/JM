@@ -1,17 +1,37 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Download,
+  ExternalLink,
+  FileText,
   Maximize2,
   Minimize2,
   Printer,
   QrCode,
+  RefreshCw,
   RotateCcw,
   Smartphone,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
+import { authFetch, parseJsonResponse } from '../lib/firebase';
 import { BUSINESS_LOGO_URL } from '../data/seedCatalog';
 import type { BusinessSettings } from '../types';
+
+interface WalkInSubmission {
+  id: string;
+  queueCode: string;
+  customerName: string;
+  files: Array<{
+    fileName: string;
+    storedName: string;
+    fileUrl: string;
+    mimeType: string;
+    fileSize: number;
+  }>;
+  status: 'WAITING' | 'PRINTING' | 'DONE' | 'CANCELLED';
+  createdAt: string;
+}
 
 const WALK_IN_QR_IMAGE_URL = '/assets/aistudio/QR-Print-cloud_57b07eff.png';
 const STORAGE_KEY = 'jms_walkin_qr_poster_v1';
@@ -90,6 +110,72 @@ export function WalkInQrTab({ settings, onActionMsg, onActionError }: WalkInQrTa
   const [config, setConfig] = useState<WalkInQrPosterConfig>(() => loadSavedConfig());
   const [fullscreen, setFullscreen] = useState(false);
   const [downloadingPoster, setDownloadingPoster] = useState(false);
+  const [submissions, setSubmissions] = useState<WalkInSubmission[]>([]);
+  const [loadingQueue, setLoadingQueue] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const loadWalkInQueue = useCallback(async () => {
+    setLoadingQueue(true);
+    try {
+      const resp = await authFetch('/api/admin/walk-in');
+      const json = await parseJsonResponse<{ submissions?: WalkInSubmission[]; error?: string }>(
+        resp,
+        'Unable to load walk-in queue.',
+      );
+      if (resp.ok && json?.submissions) {
+        setSubmissions(json.submissions);
+      }
+    } catch {
+      // silently ignore background fetch error when not verified
+    } finally {
+      setLoadingQueue(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadWalkInQueue();
+  }, [loadWalkInQueue]);
+
+  const handleUpdateWalkInStatus = async (
+    id: string,
+    status: WalkInSubmission['status'],
+  ) => {
+    setBusyId(id);
+    try {
+      const resp = await authFetch(`/api/admin/walk-in/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+      if (!resp.ok) {
+        throw new Error('Failed to update walk-in status.');
+      }
+      setSubmissions((prev) => prev.map((s) => (s.id === id ? { ...s, status } : s)));
+      onActionMsg(`Walk-in marked as ${status}.`);
+    } catch (err) {
+      onActionError(err instanceof Error ? err.message : 'Unable to update status.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteWalkIn = async (id: string) => {
+    setBusyId(id);
+    try {
+      const resp = await authFetch(`/api/admin/walk-in/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!resp.ok) {
+        throw new Error('Failed to delete walk-in entry.');
+      }
+      setSubmissions((prev) => prev.filter((s) => s.id !== id));
+      onActionMsg('Walk-in entry removed.');
+    } catch (err) {
+      onActionError(err instanceof Error ? err.message : 'Unable to remove entry.');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const businessName = settings.businessName || "JM's Layout and Printing Services";
   const logoUrl = settings.logoUrl || BUSINESS_LOGO_URL;
@@ -259,6 +345,146 @@ export function WalkInQrTab({ settings, onActionMsg, onActionError }: WalkInQrTa
 
   return (
     <div className="space-y-6">
+      {/* Live Walk-In Submissions Queue (Name & Images only) */}
+      <div className="pink-card rounded-[24px] p-5 sm:p-6 space-y-4 print:hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#F43F78]">
+              Live Counter Queue
+            </p>
+            <h3 className="text-lg font-semibold text-[#29232A]">
+              Walk-In Prints ({submissions.filter((s) => s.status !== 'DONE' && s.status !== 'CANCELLED').length} active)
+            </h3>
+            <p className="text-xs text-[#6E606B]">
+              Customers who choose <strong>WALK IN</strong> send only their name and images here.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={loadingQueue}
+            onClick={() => void loadWalkInQueue()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-[#FCE4EC] bg-white hover:bg-[#FFF5F8] text-xs font-semibold text-[#29232A] disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingQueue ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
+
+        {submissions.length === 0 ? (
+          <div className="rounded-2xl bg-[#FFF9FC] border border-dashed border-[#F8A8C5] p-6 text-center text-xs text-[#7B6D78]">
+            {loadingQueue
+              ? 'Loading walk-in prints...'
+              : 'No walk-in submissions yet. When a customer picks WALK IN and attaches images, they will appear right here.'}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {submissions.map((item) => {
+              const badgeCls =
+                item.status === 'DONE'
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                  : item.status === 'PRINTING'
+                    ? 'bg-sky-100 text-sky-800 border-sky-200'
+                    : item.status === 'CANCELLED'
+                      ? 'bg-gray-100 text-gray-600 border-gray-200'
+                      : 'bg-amber-100 text-amber-800 border-amber-200';
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-2xl bg-white border border-[#FCE4EC] p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded-full bg-[#FCE4EC] text-[#F43F78]">
+                        {item.queueCode}
+                      </span>
+                      <span className="text-sm font-semibold text-[#29232A]">
+                        {item.customerName}
+                      </span>
+                      <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${badgeCls}`}>
+                        {item.status}
+                      </span>
+                      <span className="text-[11px] text-[#89818A]">
+                        {new Date(item.createdAt).toLocaleString('en-PH', {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: 'numeric',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {item.status !== 'PRINTING' && item.status !== 'DONE' && (
+                        <button
+                          type="button"
+                          disabled={busyId === item.id}
+                          onClick={() => void handleUpdateWalkInStatus(item.id, 'PRINTING')}
+                          className="px-3 py-1 rounded-full bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold disabled:opacity-50"
+                        >
+                          Mark Printing
+                        </button>
+                      )}
+                      {item.status !== 'DONE' && (
+                        <button
+                          type="button"
+                          disabled={busyId === item.id}
+                          onClick={() => void handleUpdateWalkInStatus(item.id, 'DONE')}
+                          className="px-3 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold disabled:opacity-50"
+                        >
+                          Done
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busyId === item.id}
+                        onClick={() => void handleDeleteWalkIn(item.id)}
+                        aria-label={`Delete ${item.queueCode}`}
+                        className="p-1.5 rounded-full border border-[#FCE4EC] text-[#89818A] hover:text-red-600 hover:border-red-200 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2.5">
+                    {item.files.map((f, idx) => (
+                      <a
+                        key={`${f.storedName}-${idx}`}
+                        href={f.fileUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="group flex items-center gap-2 p-1.5 pr-3 rounded-xl border border-[#FCE4EC] bg-[#FFF9FC] hover:border-[#F43F78] transition-colors"
+                      >
+                        {f.mimeType?.startsWith('image/') ? (
+                          <img
+                            src={f.fileUrl}
+                            alt={f.fileName}
+                            className="w-11 h-11 rounded-lg object-cover border border-[#FCE4EC]"
+                          />
+                        ) : (
+                          <div className="w-11 h-11 rounded-lg bg-[#FCE4EC] text-[#F43F78] flex items-center justify-center">
+                            <FileText className="w-5 h-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0 max-w-[160px]">
+                          <p className="text-xs font-medium text-[#29232A] truncate">
+                            {f.fileName}
+                          </p>
+                          <p className="text-[10px] text-[#F43F78] inline-flex items-center gap-1">
+                            <span>Open / Print</span>
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </p>
+                        </div>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       {/* Header Controls (hidden on print) */}
       <div className="pink-card rounded-[24px] p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 print:hidden">
         <div className="space-y-1">

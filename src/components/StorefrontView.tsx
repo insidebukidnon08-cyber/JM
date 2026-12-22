@@ -14,6 +14,7 @@ import {
   MapPin,
   Maximize2,
   Phone,
+  Printer,
   Search,
   ShieldCheck,
   Shirt,
@@ -52,6 +53,7 @@ interface StorefrontViewProps {
   onSelectProduct: (product: Product) => void;
   onQuickAddToCart?: (product: Product) => void;
   onOpenCheckout?: () => void;
+  onOpenWalkIn?: () => void;
 }
 
 const TESTIMONIALS = [
@@ -96,6 +98,7 @@ export function StorefrontView({
   onToggleFavorite,
   onSelectProduct,
   onOpenCheckout,
+  onOpenWalkIn,
 }: StorefrontViewProps) {
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -271,9 +274,19 @@ export function StorefrontView({
                   onClick={scrollToServices}
                   className="pink-btn-primary inline-flex items-center gap-2 px-6 py-3 rounded-full text-sm font-medium whitespace-nowrap"
                 >
-                  <span>Shop Now</span>
+                  <span>Order Now</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
+                {onOpenWalkIn && (
+                  <button
+                    type="button"
+                    onClick={onOpenWalkIn}
+                    className="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-white/90 hover:bg-white border-2 border-[#F8A8C5] text-sm font-semibold text-[#F43F78] shadow-xs whitespace-nowrap transition-colors"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>Walk-In Print</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>

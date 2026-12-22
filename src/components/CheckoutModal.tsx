@@ -17,6 +17,7 @@ import {
   MessageCircle,
   Navigation,
   Palette,
+  Printer,
   Sparkles,
   Store,
   Truck,
@@ -68,6 +69,7 @@ interface CheckoutModalProps {
   user: User | null;
   localUser?: LocalCustomerUser | null;
   onOpenAuth?: () => void;
+  onSwitchToWalkIn?: () => void;
   onOrderCreated: (result: {
     orderId: string;
     orderCode: string;
@@ -95,6 +97,7 @@ export function CheckoutModal({
   user,
   localUser = null,
   onOpenAuth,
+  onSwitchToWalkIn,
   onOrderCreated,
 }: CheckoutModalProps) {
   const isSignedIn = Boolean(user || localUser);
@@ -883,6 +886,26 @@ export function CheckoutModal({
               <X className="w-4 h-4" />
             </button>
           </div>
+
+          {onSwitchToWalkIn && (
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-full bg-[#FCE4EC]/60 border border-[#FCE4EC] max-w-xs">
+              <button
+                type="button"
+                onClick={onSwitchToWalkIn}
+                className="inline-flex items-center justify-center gap-1.5 py-1.5 rounded-full text-[#5E5660] hover:text-[#29232A] text-xs font-semibold transition-colors"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>WALK IN</span>
+              </button>
+              <button
+                type="button"
+                className="inline-flex items-center justify-center gap-1.5 py-1.5 rounded-full bg-[#F43F78] text-white text-xs font-semibold shadow-xs"
+              >
+                <Store className="w-3.5 h-3.5" />
+                <span>ORDER</span>
+              </button>
+            </div>
+          )}
 
           <div className="grid grid-cols-3 gap-2.5">
             {[

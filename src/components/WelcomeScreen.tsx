@@ -4,7 +4,9 @@ import {
   CheckCircle2,
   ExternalLink,
   Facebook,
+  Printer,
   ShieldCheck,
+  ShoppingBag,
   Sparkles,
 } from 'lucide-react';
 import { BUSINESS_LOGO_URL } from '../data/seedCatalog';
@@ -21,6 +23,7 @@ interface WelcomeScreenProps {
   settings: BusinessSettings;
   theme?: SeasonalTheme;
   onEnterHome: () => void;
+  onChooseWalkIn?: () => void;
   onOpenAdmin: () => void;
 }
 
@@ -28,6 +31,7 @@ export function WelcomeScreen({
   settings,
   theme = 'NORMAL',
   onEnterHome,
+  onChooseWalkIn,
   onOpenAdmin,
 }: WelcomeScreenProps) {
   const [exiting, setExiting] = useState(false);
@@ -58,6 +62,18 @@ export function WelcomeScreen({
     window.setTimeout(() => {
       onEnterHome();
     }, 340);
+  };
+
+  const handleWalkIn = () => {
+    if (exiting) return;
+    setExiting(true);
+    window.setTimeout(() => {
+      if (onChooseWalkIn) {
+        onChooseWalkIn();
+      } else {
+        onEnterHome();
+      }
+    }, 260);
   };
 
   const handleOpenFacebook = () => {
@@ -167,24 +183,69 @@ export function WelcomeScreen({
           </div>
         </div>
 
-        {/* Primary CTA: Home Joining */}
-        <div className="flex flex-col sm:flex-row items-center justify-center gap-3 w-full sm:w-auto pt-1">
-          <button
-            type="button"
-            onClick={handleJoinHome}
-            className="pink-btn-primary w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-8 py-4 rounded-full text-sm sm:text-base font-semibold cursor-pointer"
+        {/* Primary Choice: WALK IN vs ORDER */}
+        <div className="w-full max-w-lg mx-auto space-y-3 pt-1">
+          <p
+            className={`text-[11px] font-bold uppercase tracking-[0.14em] ${
+              isNewYear ? 'text-amber-200/90' : 'text-[#89818A]'
+            }`}
           >
-            <Sparkles className="w-4 h-4 relative z-10" />
-            <span className="relative z-10">Enter Print Studio (Join Home)</span>
-            <ArrowRight className="w-4 h-4 relative z-10" />
-          </button>
+            Choose How You Want to Print
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={handleWalkIn}
+              className={`group rounded-[24px] p-4 sm:p-5 text-left border-2 transition-all active:scale-[0.98] cursor-pointer ${
+                isNewYear
+                  ? 'bg-white/12 border-amber-300/60 hover:bg-white/20 text-white'
+                  : 'bg-white border-[#F8A8C5] hover:border-[#F43F78] shadow-[0_12px_28px_-14px_rgba(244,63,120,0.35)] text-[#29232A]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="w-10 h-10 rounded-full bg-[#FCE4EC] text-[#F43F78] flex items-center justify-center">
+                  <Printer className="w-5 h-5" />
+                </div>
+                <ArrowRight className="w-4 h-4 text-[#F43F78] transition-transform group-hover:translate-x-0.5" />
+              </div>
+              <p className="text-base font-bold mt-3 tracking-tight">WALK IN</p>
+              <p
+                className={`text-xs mt-0.5 leading-snug ${
+                  isNewYear ? 'text-slate-200' : 'text-[#6E606B]'
+                }`}
+              >
+                Fast counter print — only your name &amp; images.
+              </p>
+            </button>
 
+            <button
+              type="button"
+              onClick={handleJoinHome}
+              className="group pink-btn-primary rounded-[24px] p-4 sm:p-5 text-left transition-all active:scale-[0.98] cursor-pointer"
+            >
+              <div className="relative z-10 flex items-center justify-between gap-2">
+                <div className="w-10 h-10 rounded-full bg-white/25 text-white flex items-center justify-center">
+                  <ShoppingBag className="w-5 h-5" />
+                </div>
+                <ArrowRight className="w-4 h-4 text-white transition-transform group-hover:translate-x-0.5" />
+              </div>
+              <p className="relative z-10 text-base font-bold mt-3 tracking-tight text-white">
+                ORDER
+              </p>
+              <p className="relative z-10 text-xs mt-0.5 leading-snug text-white/90">
+                Full catalog, custom specs, pickup or delivery.
+              </p>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-center pt-1">
           <a
             href={facebookUrl}
             target="_blank"
             rel="noopener noreferrer"
             onClick={handleOpenFacebook}
-            className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-full text-xs sm:text-sm font-semibold border transition-colors ${
+            className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-full text-xs font-semibold border transition-colors ${
               fbState.status === 'CHECKED'
                 ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
                 : isNewYear

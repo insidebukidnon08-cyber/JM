@@ -31,6 +31,7 @@ const FEATURED_CLIENTS_FILE = path.resolve(DATA_DIR, 'featured-clients.json');
 const EMAIL_AUTOMATION_FILE = path.resolve(DATA_DIR, 'email-automation.json');
 const LOCAL_ACCOUNTS_FILE = path.resolve(DATA_DIR, 'local-accounts.json');
 const LOCAL_ORDERS_FILE = path.resolve(DATA_DIR, 'local-orders.json');
+const WALK_IN_FILE = path.resolve(DATA_DIR, 'walk-in-submissions.json');
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_TMP_DIR, { recursive: true });
@@ -4106,6 +4107,389 @@ async function startServer() {
     order.updatedAt = new Date().toISOString();
     saveJsonArray(LOCAL_ORDERS_FILE, localOrders);
     res.json({ order });
+  });
+
+  // =========================================================
+  // Walk-In Quick Print (ONLY Name + Images/PDF, No Sign-In)
+  // =========================================================
+  const WALK_IN_ALLOWED_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.pdf']);
+  const WALK_IN_MAX_FILE_BYTES = 15 * 1024 * 1024;
+  const WALK_IN_URL_RE = /^\/api\/uploads\/walkin_[a-zA-Z0-9-]+\.(jpg|jpeg|png|webp|pdf)$/;
+
+  interface WalkInFileMeta {
+    fileName: string;
+    storedName: string;
+    fileUrl: string;
+    mimeType: string;
+    fileSize: number;
+  }
+
+  interface WalkInSubmissionRecord {
+    id: string;
+    queueCode: string;
+    customerName: string;
+    files: WalkInFileMeta[];
+    status: 'WAITING' | 'PRINTING' | 'DONE' | 'CANCELLED';
+    createdAt: string;
+    updatedAt: string;
+  }
+
+  function loadWalkInSubmissions(): WalkInSubmissionRecord[] {
+    try {
+      if (!fs.existsSync(WALK_IN_FILE)) return [];
+      const raw = JSON.parse(fs.readFileSync(WALK_IN_FILE, 'utf8'));
+      return Array.isArray(raw) ? (raw as WalkInSubmissionRecord[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  const walkInSubmissions: WalkInSubmissionRecord[] = loadWalkInSubmissions();
+
+  function saveWalkInSubmissions() {
+    saveJsonArray(WALK_IN_FILE, walkInSubmissions);
+  }
+
+  const walkInRateBuckets = new Map<string, { count: number; resetAt: number }>();
+  function checkWalkInRate(key: string, max: number, windowMs = 10 * 60 * 1000): boolean {
+    const now = Date.now();
+    const cur = walkInRateBuckets.get(key);
+    if (!cur || cur.resetAt <= now) {
+      walkInRateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+      return true;
+    }
+    if (cur.count >= max) return false;
+    cur.count += 1;
+    return true;
+  }
+
+  interface WalkInChunkSession {
+    uploadId: string;
+    ip: string;
+    fileName: string;
+    ext: string;
+    mimeType: string;
+    writtenBytes: number;
+    receivedChunks: number;
+    tempPath: string;
+    createdAt: number;
+  }
+  const walkInChunkSessions = new Map<string, WalkInChunkSession>();
+
+  function cleanupExpiredWalkInChunks() {
+    const now = Date.now();
+    for (const [id, session] of walkInChunkSessions.entries()) {
+      if (now - session.createdAt > 15 * 60 * 1000) {
+        walkInChunkSessions.delete(id);
+        try {
+          if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  app.post('/api/walk-in/upload', uploadMiddleware.single('file'), (req, res) => {
+    const ip = String(req.ip || 'unknown');
+    if (!checkWalkInRate(`up:${ip}`, 40)) {
+      res.status(429).json({ error: 'Too many uploads. Please wait a few minutes and try again.' });
+      return;
+    }
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'No image or file attached.' });
+      return;
+    }
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (!WALK_IN_ALLOWED_EXTS.has(ext)) {
+      res.status(400).json({ error: 'Only JPG, PNG, WEBP images and PDF files are allowed for Walk-In.' });
+      return;
+    }
+    if (file.size <= 0 || file.size > WALK_IN_MAX_FILE_BYTES) {
+      res.status(400).json({ error: 'Each file must be 15MB or smaller.' });
+      return;
+    }
+
+    const storedName = `walkin_${crypto.randomUUID()}${ext}`;
+    const targetPath = path.resolve(UPLOADS_DIR, storedName);
+    if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+
+    try {
+      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+      fs.writeFileSync(targetPath, file.buffer);
+    } catch (err) {
+      console.error('Walk-in upload write error:', err);
+      res.status(500).json({ error: 'Unable to save file right now. Please try again.' });
+      return;
+    }
+
+    const fallbackMime = ext === '.pdf' ? 'application/pdf' : ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+    res.json({
+      fileName: path.basename(file.originalname).slice(0, 180),
+      storedName,
+      fileUrl: `/api/uploads/${storedName}`,
+      mimeType: file.mimetype || fallbackMime,
+      fileSize: file.size,
+    });
+  });
+
+  app.post('/api/walk-in/chunk-init', (req, res) => {
+    cleanupExpiredWalkInChunks();
+    const ip = String(req.ip || 'unknown');
+    if (!checkWalkInRate(`cinit:${ip}`, 40)) {
+      res.status(429).json({ error: 'Too many uploads. Please wait a few minutes and try again.' });
+      return;
+    }
+    const safeFileName = path.basename(String(req.body?.fileName || '').trim()).slice(0, 180);
+    const ext = path.extname(safeFileName).toLowerCase();
+    if (!safeFileName || !WALK_IN_ALLOWED_EXTS.has(ext)) {
+      res.status(400).json({ error: 'Only JPG, PNG, WEBP images and PDF files are allowed for Walk-In.' });
+      return;
+    }
+    const totalSize = Number(req.body?.totalSize || 0);
+    if (!Number.isFinite(totalSize) || totalSize <= 0 || totalSize > WALK_IN_MAX_FILE_BYTES) {
+      res.status(400).json({ error: 'Each file must be between 1 byte and 15MB.' });
+      return;
+    }
+    if (walkInChunkSessions.size >= 100) {
+      res.status(429).json({ error: 'Server busy with uploads. Please try again in a moment.' });
+      return;
+    }
+    const uploadId = `wichk_${crypto.randomUUID()}`;
+    const tempPath = path.resolve(UPLOADS_TMP_DIR, `${uploadId}.part`);
+    if (!tempPath.startsWith(UPLOADS_TMP_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+    try {
+      fs.mkdirSync(UPLOADS_TMP_DIR, { recursive: true });
+      fs.writeFileSync(tempPath, Buffer.alloc(0));
+    } catch {
+      res.status(500).json({ error: 'Unable to initialize upload.' });
+      return;
+    }
+    const fallbackMime = ext === '.pdf' ? 'application/pdf' : ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+    const rawMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().slice(0, 120) : '';
+    walkInChunkSessions.set(uploadId, {
+      uploadId,
+      ip,
+      fileName: safeFileName,
+      ext,
+      mimeType: rawMime && /^[a-zA-Z0-9.+/-]+$/.test(rawMime) ? rawMime : fallbackMime,
+      writtenBytes: 0,
+      receivedChunks: 0,
+      tempPath,
+      createdAt: Date.now(),
+    });
+    res.status(201).json({ uploadId });
+  });
+
+  app.post('/api/walk-in/chunk', (req, res) => {
+    cleanupExpiredWalkInChunks();
+    const ip = String(req.ip || 'unknown');
+    const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId.trim() : '';
+    const session = walkInChunkSessions.get(uploadId);
+    if (!session) {
+      res.status(404).json({ error: 'Upload session expired. Please try again.' });
+      return;
+    }
+    if (session.ip !== ip) {
+      res.status(403).json({ error: 'Forbidden: Upload session mismatch.' });
+      return;
+    }
+    const chunkIndex = Number(req.body?.chunkIndex);
+    if (!Number.isInteger(chunkIndex) || chunkIndex !== session.receivedChunks) {
+      res.status(400).json({ error: 'Invalid chunk sequence.' });
+      return;
+    }
+    const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
+    if (!dataBase64 || dataBase64.length > MAX_CHUNK_BASE64_LEN) {
+      res.status(400).json({ error: 'Invalid upload chunk.' });
+      return;
+    }
+    const buf = Buffer.from(dataBase64, 'base64');
+    if (buf.length === 0 || buf.length > MAX_CHUNK_RAW_BYTES) {
+      res.status(400).json({ error: 'Invalid chunk byte size.' });
+      return;
+    }
+    if (session.writtenBytes + buf.length > WALK_IN_MAX_FILE_BYTES) {
+      walkInChunkSessions.delete(uploadId);
+      try {
+        if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
+      } catch {
+        // ignore
+      }
+      res.status(400).json({ error: 'File exceeds 15MB maximum size.' });
+      return;
+    }
+    try {
+      fs.appendFileSync(session.tempPath, buf);
+      session.writtenBytes += buf.length;
+      session.receivedChunks += 1;
+    } catch {
+      res.status(500).json({ error: 'Failed saving file chunk.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/walk-in/chunk-complete', (req, res) => {
+    cleanupExpiredWalkInChunks();
+    const ip = String(req.ip || 'unknown');
+    const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId.trim() : '';
+    const session = walkInChunkSessions.get(uploadId);
+    if (!session) {
+      res.status(404).json({ error: 'Upload session expired. Please try again.' });
+      return;
+    }
+    if (session.ip !== ip) {
+      res.status(403).json({ error: 'Forbidden: Upload session mismatch.' });
+      return;
+    }
+    const totalChunks = Number(req.body?.totalChunks);
+    if (!Number.isInteger(totalChunks) || totalChunks !== session.receivedChunks || session.writtenBytes <= 0) {
+      walkInChunkSessions.delete(uploadId);
+      try {
+        if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
+      } catch {
+        // ignore
+      }
+      res.status(400).json({ error: 'Incomplete upload. Please try again.' });
+      return;
+    }
+    const storedName = `walkin_${crypto.randomUUID()}${session.ext}`;
+    const targetPath = path.resolve(UPLOADS_DIR, storedName);
+    if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+      walkInChunkSessions.delete(uploadId);
+      res.status(400).json({ error: 'Invalid upload destination.' });
+      return;
+    }
+    walkInChunkSessions.delete(uploadId);
+    try {
+      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+      fs.renameSync(session.tempPath, targetPath);
+    } catch {
+      try {
+        if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
+      } catch {
+        // ignore
+      }
+      res.status(500).json({ error: 'Unable to finalize upload.' });
+      return;
+    }
+    res.json({
+      fileName: session.fileName,
+      storedName,
+      fileUrl: `/api/uploads/${storedName}`,
+      mimeType: session.mimeType,
+      fileSize: session.writtenBytes,
+    });
+  });
+
+  app.post('/api/walk-in/submit', (req, res) => {
+    const ip = String(req.ip || 'unknown');
+    if (!checkWalkInRate(`sub:${ip}`, 20)) {
+      res.status(429).json({ error: 'Too many submissions. Please wait a few minutes and try again.' });
+      return;
+    }
+
+    const customerName = String(req.body?.customerName || '').trim().replace(/\s+/g, ' ').slice(0, 100);
+    if (!customerName) {
+      res.status(400).json({ error: 'Please enter your name.' });
+      return;
+    }
+
+    const rawFiles = Array.isArray(req.body?.files) ? req.body.files : [];
+    if (rawFiles.length === 0) {
+      res.status(400).json({ error: 'Please attach at least one image or PDF file.' });
+      return;
+    }
+
+    const cleanFiles: WalkInFileMeta[] = [];
+    for (const f of rawFiles.slice(0, 10)) {
+      const fileUrl = String(f?.fileUrl || '').trim();
+      if (!WALK_IN_URL_RE.test(fileUrl)) {
+        res.status(400).json({ error: 'Invalid attached file reference. Please re-upload your image.' });
+        return;
+      }
+      const storedName = path.basename(fileUrl);
+      cleanFiles.push({
+        fileName: path.basename(String(f?.fileName || storedName)).slice(0, 180),
+        storedName,
+        fileUrl,
+        mimeType: String(f?.mimeType || 'image/jpeg').slice(0, 120),
+        fileSize: Math.max(0, Number(f?.fileSize || 0)),
+      });
+    }
+
+    const now = new Date().toISOString();
+    const queueCode = `WI-${Math.floor(1000 + Math.random() * 9000)}`;
+    const record: WalkInSubmissionRecord = {
+      id: `wi_${crypto.randomUUID().slice(0, 12)}`,
+      queueCode,
+      customerName,
+      files: cleanFiles,
+      status: 'WAITING',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    walkInSubmissions.unshift(record);
+    if (walkInSubmissions.length > 500) walkInSubmissions.splice(500);
+    saveWalkInSubmissions();
+
+    res.status(201).json({ submission: record });
+  });
+
+  app.get('/api/admin/walk-in', requireAdmin, (_req: AuthRequest, res) => {
+    res.json({ submissions: walkInSubmissions });
+  });
+
+  app.patch('/api/admin/walk-in/:id', requireAdmin, (req: AuthRequest, res) => {
+    const id = String(req.params.id || '').trim();
+    const rec = walkInSubmissions.find((s) => s.id === id);
+    if (!rec) {
+      res.status(404).json({ error: 'Walk-in submission not found.' });
+      return;
+    }
+    const nextStatus = String(req.body?.status || '').toUpperCase();
+    if (!['WAITING', 'PRINTING', 'DONE', 'CANCELLED'].includes(nextStatus)) {
+      res.status(400).json({ error: 'Invalid status value.' });
+      return;
+    }
+    rec.status = nextStatus as WalkInSubmissionRecord['status'];
+    rec.updatedAt = new Date().toISOString();
+    saveWalkInSubmissions();
+    res.json({ submission: rec });
+  });
+
+  app.delete('/api/admin/walk-in/:id', requireAdmin, (req: AuthRequest, res) => {
+    const id = String(req.params.id || '').trim();
+    const idx = walkInSubmissions.findIndex((s) => s.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Walk-in submission not found.' });
+      return;
+    }
+    const [removed] = walkInSubmissions.splice(idx, 1);
+    saveWalkInSubmissions();
+    for (const f of removed.files) {
+      const safe = path.basename(f.storedName || '');
+      if (/^walkin_[a-zA-Z0-9-]+\.(jpg|jpeg|png|webp|pdf)$/.test(safe)) {
+        const resolved = path.resolve(UPLOADS_DIR, safe);
+        if (resolved.startsWith(UPLOADS_DIR + path.sep)) {
+          try {
+            if (fs.existsSync(resolved)) fs.unlinkSync(resolved);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    res.json({ deleted: true });
   });
 
   app.use('/api', (_req, res) => {

@@ -258,3 +258,122 @@ export async function uploadCustomerFile(
     }
   }
 }
+
+const WALK_IN_ALLOWED_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'pdf']);
+const WALK_IN_MAX_BYTES = 15 * 1024 * 1024;
+
+async function walkInPostJson<T>(url: string, payload: unknown, fallbackError: string): Promise<T> {
+  const resp = await fetch(url, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const json = await parseJsonResponse<T & { error?: string }>(resp, fallbackError);
+  if (!resp.ok || !json) {
+    throw new Error(json?.error || fallbackError);
+  }
+  return json;
+}
+
+async function uploadWalkInViaChunks(
+  bytes: Uint8Array,
+  fileName: string,
+  mimeType: string,
+): Promise<UploadedFileMeta> {
+  const init = await walkInPostJson<{ uploadId: string }>(
+    '/api/walk-in/chunk-init',
+    { fileName, mimeType, totalSize: bytes.byteLength },
+    `Failed to start upload for ${fileName}.`,
+  );
+
+  const totalChunks = Math.max(1, Math.ceil(bytes.byteLength / CHUNK_SIZE_BYTES));
+  for (let idx = 0; idx < totalChunks; idx += 1) {
+    const start = idx * CHUNK_SIZE_BYTES;
+    const slice = bytes.subarray(start, Math.min(bytes.byteLength, start + CHUNK_SIZE_BYTES));
+    const dataBase64 = bytesToBase64(slice);
+
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await walkInPostJson<{ ok: boolean }>(
+          '/api/walk-in/chunk',
+          { uploadId: init.uploadId, chunkIndex: idx, dataBase64 },
+          `Failed while uploading ${fileName}.`,
+        );
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (!isNetworkFetchError(err) || attempt === 1) throw err;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+    if (lastErr) throw lastErr;
+  }
+
+  return walkInPostJson<UploadedFileMeta>(
+    '/api/walk-in/chunk-complete',
+    { uploadId: init.uploadId, totalChunks },
+    `Failed to finish uploading ${fileName}.`,
+  );
+}
+
+/**
+ * Public Walk-In Quick Print upload (no sign-in required).
+ * Snapshots file bytes immediately, tries multipart first, and automatically
+ * falls back to 384 KB JSON chunks on network/proxy failures.
+ */
+export async function uploadWalkInFile(file: File): Promise<UploadedFileMeta> {
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  if (!WALK_IN_ALLOWED_EXTS.has(ext)) {
+    throw new Error('Only JPG, PNG, WEBP images and PDF files are allowed for Walk-In.');
+  }
+  if (file.size <= 0) {
+    throw new Error(`${file.name} appears to be empty.`);
+  }
+  if (file.size > WALK_IN_MAX_BYTES) {
+    throw new Error(`${file.name} is too large. Maximum allowed size is 15MB.`);
+  }
+
+  const { bytes, stableFile, fileName, mimeType } = await snapshotFile(file);
+
+  try {
+    const formData = new FormData();
+    formData.append('file', stableFile, fileName);
+    const resp = await fetch('/api/walk-in/upload', {
+      method: 'POST',
+      credentials: 'same-origin',
+      body: formData,
+    });
+    if (shouldFallbackStatus(resp.status)) {
+      return await uploadWalkInViaChunks(bytes, fileName, mimeType);
+    }
+    const json = await parseJsonResponse<UploadedFileMeta & { error?: string }>(
+      resp,
+      `Failed to upload ${fileName}.`,
+    );
+    if (!resp.ok || !json) {
+      throw new Error(json?.error || `Failed to upload ${fileName}.`);
+    }
+    return {
+      fileName: json.fileName,
+      storedName: json.storedName,
+      fileUrl: json.fileUrl,
+      mimeType: json.mimeType,
+      fileSize: json.fileSize,
+    };
+  } catch (err) {
+    if (!isNetworkFetchError(err)) throw err;
+    try {
+      return await uploadWalkInViaChunks(bytes, fileName, mimeType);
+    } catch (chunkErr) {
+      if (isNetworkFetchError(chunkErr)) {
+        throw new Error(
+          `Could not upload ${fileName} right now. Please check your internet connection and try again.`,
+        );
+      }
+      throw chunkErr;
+    }
+  }
+}
