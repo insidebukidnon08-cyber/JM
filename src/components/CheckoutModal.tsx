@@ -489,12 +489,10 @@ export function CheckoutModal({
 
     setUploadingDesign(true);
     try {
-      const uploaded: UploadedFileMeta[] = [];
       for (const file of toUpload) {
         const result = await uploadCustomerFile(file, 'design');
-        uploaded.push(result);
+        setGeneralFiles((prev) => [...prev, result].slice(0, 10));
       }
-      setGeneralFiles((prev) => [...prev, ...uploaded].slice(0, 10));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to upload design file(s).');
     } finally {
@@ -529,6 +527,7 @@ export function CheckoutModal({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to upload payment receipt.');
       setReceiptFile(null);
+      if (localPreview.startsWith('blob:')) URL.revokeObjectURL(localPreview);
       setReceiptPreviewUrl('');
     } finally {
       input.value = '';

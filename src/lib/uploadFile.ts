@@ -119,8 +119,25 @@ function isRetryableUploadError(err: unknown): boolean {
   );
 }
 
+class ChunkSessionExpiredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ChunkSessionExpiredError';
+  }
+}
+
 function shouldFallbackStatus(status: number): boolean {
-  return status === 413 || status === 502 || status === 503 || status === 504 || status === 429;
+  return (
+    status === 404 ||
+    status === 405 ||
+    status === 408 ||
+    status === 413 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
 }
 
 async function compressImageIfNeeded(
@@ -239,16 +256,21 @@ async function authedPostJson<T>(
     if (resp.status === 401) {
       throw new Error('Your session expired. Please sign in again and re-attach your file.');
     }
+    if (resp.status === 404 && (url.endsWith('/chunk') || url.endsWith('/chunk-complete'))) {
+      throw new ChunkSessionExpiredError(json?.error || 'Upload session expired.');
+    }
     throw new Error(json?.error || fallbackError);
   }
   return json;
 }
 
-async function uploadViaChunks(
+type ChunkUploadKind = CustomerUploadKind | 'product' | 'client';
+
+async function uploadViaChunksAttempt(
   bytes: Uint8Array,
   fileName: string,
   mimeType: string,
-  kind: CustomerUploadKind,
+  kind: ChunkUploadKind,
 ): Promise<UploadedFileMeta> {
   const init = await authedPostJson<{ uploadId: string }>(
     '/api/uploads/chunk-init',
@@ -283,7 +305,7 @@ async function uploadViaChunks(
         break;
       } catch (err) {
         lastErr = err;
-        if (!isRetryableUploadError(err) || attempt === 1) {
+        if (err instanceof ChunkSessionExpiredError || !isRetryableUploadError(err) || attempt === 1) {
           throw err;
         }
         await new Promise((r) => setTimeout(r, 400));
@@ -300,6 +322,22 @@ async function uploadViaChunks(
     },
     `Failed to finish uploading ${fileName}.`,
   );
+}
+
+async function uploadViaChunks(
+  bytes: Uint8Array,
+  fileName: string,
+  mimeType: string,
+  kind: ChunkUploadKind,
+): Promise<UploadedFileMeta> {
+  try {
+    return await uploadViaChunksAttempt(bytes, fileName, mimeType, kind);
+  } catch (err) {
+    if (err instanceof ChunkSessionExpiredError) {
+      return await uploadViaChunksAttempt(bytes, fileName, mimeType, kind);
+    }
+    throw err;
+  }
 }
 
 /**
@@ -433,12 +471,15 @@ async function walkInPostJson<T>(url: string, payload: unknown, fallbackError: s
   });
   const json = await parseJsonResponse<T & { error?: string }>(resp, fallbackError);
   if (!resp.ok || !json) {
+    if (resp.status === 404 && (url.endsWith('/chunk') || url.endsWith('/chunk-complete'))) {
+      throw new ChunkSessionExpiredError(json?.error || 'Upload session expired.');
+    }
     throw new Error(json?.error || fallbackError);
   }
   return json;
 }
 
-async function uploadWalkInViaChunks(
+async function uploadWalkInViaChunksAttempt(
   bytes: Uint8Array,
   fileName: string,
   mimeType: string,
@@ -472,7 +513,7 @@ async function uploadWalkInViaChunks(
         break;
       } catch (err) {
         lastErr = err;
-        if (!isRetryableUploadError(err) || attempt === 1) throw err;
+        if (err instanceof ChunkSessionExpiredError || !isRetryableUploadError(err) || attempt === 1) throw err;
         await new Promise((r) => setTimeout(r, 400));
       }
     }
@@ -488,6 +529,21 @@ async function uploadWalkInViaChunks(
     },
     `Failed to finish uploading ${fileName}.`,
   );
+}
+
+async function uploadWalkInViaChunks(
+  bytes: Uint8Array,
+  fileName: string,
+  mimeType: string,
+): Promise<UploadedFileMeta> {
+  try {
+    return await uploadWalkInViaChunksAttempt(bytes, fileName, mimeType);
+  } catch (err) {
+    if (err instanceof ChunkSessionExpiredError) {
+      return await uploadWalkInViaChunksAttempt(bytes, fileName, mimeType);
+    }
+    throw err;
+  }
 }
 
 const WALK_IN_MAX_BYTES = 15 * 1024 * 1024;
@@ -590,42 +646,61 @@ export async function uploadAdminImageFile(
     throw new Error('Image must be 5MB or smaller.');
   }
 
-  const { stableFile, fileName } = await snapshotFile(
+  const { bytes, stableFile, fileName, mimeType } = await snapshotFile(
     prepared.file,
     prepared.fileName,
     prepared.mimeType,
   );
-  const formData = new FormData();
-  formData.append('file', stableFile, fileName);
+  const chunkKind: ChunkUploadKind =
+    endpoint === '/api/uploads/featured-client-image' ? 'client' : 'product';
 
-  let resp = await authFetch(endpoint, {
-    method: 'POST',
-    body: formData,
-    credentials: 'same-origin',
-  });
-  if (resp.status === 401 && auth.currentUser) {
-    await resolveAuthTokenFast(true);
-    const retryData = new FormData();
-    retryData.append('file', stableFile, fileName);
-    resp = await authFetch(endpoint, {
+  try {
+    const formData = new FormData();
+    formData.append('file', stableFile, fileName);
+
+    let resp = await authFetch(endpoint, {
       method: 'POST',
-      body: retryData,
+      body: formData,
       credentials: 'same-origin',
     });
-  }
+    if (resp.status === 401 && auth.currentUser) {
+      await resolveAuthTokenFast(true);
+      const retryData = new FormData();
+      retryData.append('file', stableFile, fileName);
+      resp = await authFetch(endpoint, {
+        method: 'POST',
+        body: retryData,
+        credentials: 'same-origin',
+      });
+    }
 
-  const json = await parseJsonResponse<UploadedFileMeta & { error?: string }>(
-    resp,
-    'Image upload failed. Please try again.',
-  );
-  if (!resp.ok || !json?.fileUrl) {
-    throw new Error(json?.error || 'Image upload failed. Please try again.');
+    if (shouldFallbackStatus(resp.status)) {
+      return await uploadViaChunks(bytes, fileName, mimeType, chunkKind);
+    }
+
+    const json = await parseJsonResponse<UploadedFileMeta & { error?: string }>(
+      resp,
+      'Image upload failed. Please try again.',
+    );
+    if (!resp.ok || !json?.fileUrl) {
+      throw new Error(json?.error || 'Image upload failed. Please try again.');
+    }
+    return {
+      fileName: json.fileName,
+      storedName: json.storedName,
+      fileUrl: json.fileUrl,
+      mimeType: json.mimeType,
+      fileSize: json.fileSize,
+    };
+  } catch (err) {
+    if (!isRetryableUploadError(err)) throw err;
+    try {
+      return await uploadViaChunks(bytes, fileName, mimeType, chunkKind);
+    } catch (chunkErr) {
+      if (isRetryableUploadError(chunkErr)) {
+        throw new Error('Could not upload image right now. Please check your connection and try again.');
+      }
+      throw chunkErr;
+    }
   }
-  return {
-    fileName: json.fileName,
-    storedName: json.storedName,
-    fileUrl: json.fileUrl,
-    mimeType: json.mimeType,
-    fileSize: json.fileSize,
-  };
 }

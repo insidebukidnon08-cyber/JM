@@ -136,12 +136,10 @@ export function WalkInPrintModal({
     const toUpload = selected.slice(0, remaining);
     setUploading(true);
     try {
-      const uploadedList: UploadedFileMeta[] = [];
       for (const file of toUpload) {
         const meta = await uploadWalkInFile(file);
-        uploadedList.push(meta);
+        setFiles((prev) => [...prev, meta].slice(0, 10));
       }
-      setFiles((prev) => [...prev, ...uploadedList].slice(0, 10));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to attach file. Please try again.');
     } finally {

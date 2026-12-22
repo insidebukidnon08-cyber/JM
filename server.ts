@@ -203,11 +203,21 @@ function matchesImageMagicBytes(buffer: Buffer, ext: string): boolean {
       buffer.subarray(8, 12).toString('ascii') === 'WEBP'
     );
   }
+  if (ext === '.gif') {
+    const hdr = buffer.subarray(0, 6).toString('ascii');
+    return hdr === 'GIF87a' || hdr === 'GIF89a';
+  }
+  if (ext === '.bmp') {
+    return buffer[0] === 0x42 && buffer[1] === 0x4d;
+  }
+  if (ext === '.avif' || ext === '.heic' || ext === '.heif') {
+    return buffer.subarray(4, 8).toString('ascii') === 'ftyp';
+  }
   return false;
 }
 
 function removeLocalClientImageIfUnused(imageUrl: string, excludeId?: string): void {
-  if (!/^\/api\/uploads\/client_[a-zA-Z0-9-]+\.(jpg|jpeg|png|webp)$/.test(imageUrl)) {
+  if (!/^\/api\/uploads\/client_[a-zA-Z0-9-]+\.(jpg|jpeg|jfif|png|webp|gif|heic|heif|bmp|avif)$/.test(imageUrl)) {
     return;
   }
   const stillUsed = featuredClients.some(
@@ -781,6 +791,101 @@ const DESIGN_ALLOWED_EXTS = new Set([
 const RECEIPT_ALLOWED_EXTS = new Set(['.jpg', '.jpeg', '.jfif', '.png', '.webp', '.heic', '.heif', '.pdf']);
 const AUDIO_ALLOWED_EXTS = new Set(['.mp3', '.ogg', '.wav', '.m4a']);
 
+const SERVER_MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/pjpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
+  'image/bmp': '.bmp',
+  'image/x-ms-bmp': '.bmp',
+  'image/avif': '.avif',
+  'image/svg+xml': '.svg',
+  'application/pdf': '.pdf',
+  'application/msword': '.doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+};
+
+const SERVER_EXT_TO_MIME: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.jfif': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
+  '.svg': 'image/svg+xml',
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+};
+
+function resolveUploadExtension(
+  originalName: string,
+  mimeType: string | undefined,
+  allowedSet: Set<string>,
+): string {
+  const rawExt = path.extname(String(originalName || '').trim()).toLowerCase();
+  const normalizedExt = rawExt === '.jfif' ? '.jpg' : rawExt;
+  if (normalizedExt && allowedSet.has(normalizedExt)) {
+    return normalizedExt;
+  }
+  const cleanMime = String(mimeType || '').toLowerCase().split(';')[0].trim();
+  const inferred = SERVER_MIME_TO_EXT[cleanMime] || '';
+  if (inferred && allowedSet.has(inferred)) {
+    return inferred;
+  }
+  return '';
+}
+
+function inferMimeType(ext: string, rawMime?: string): string {
+  const cleanMime = String(rawMime || '').trim().slice(0, 120);
+  if (
+    cleanMime &&
+    cleanMime !== 'application/octet-stream' &&
+    /^[a-zA-Z0-9.+/-]+$/.test(cleanMime)
+  ) {
+    return cleanMime;
+  }
+  return SERVER_EXT_TO_MIME[ext.toLowerCase()] || 'application/octet-stream';
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): boolean {
+  const tmpPath = `${filePath}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(tmpPath, JSON.stringify(data), 'utf8');
+    fs.renameSync(tmpPath, filePath);
+    return true;
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup error
+    }
+    console.error('Atomic JSON write failed:', filePath, err);
+    return false;
+  }
+}
+
+function removeFileQuietly(filePath: string): void {
+  try {
+    if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {
+    // ignore cleanup error
+  }
+}
+
 const uploadMiddleware = multer({
   storage: multer.memoryStorage(),
   limits: {
@@ -874,10 +979,10 @@ async function startServer() {
       res.status(400).json({ error: 'No file uploaded' });
       return;
     }
-    const ext = path.extname(file.originalname).toLowerCase();
-    if (!DESIGN_ALLOWED_EXTS.has(ext)) {
+    const ext = resolveUploadExtension(file.originalname, file.mimetype, DESIGN_ALLOWED_EXTS);
+    if (!ext) {
       res.status(400).json({
-        error: 'Unsupported file type. Allowed: JPG, PNG, WEBP, PDF, SVG, AI, PSD, DOC, DOCX.',
+        error: 'Unsupported file type. Allowed: JPG, PNG, WEBP, GIF, HEIC, PDF, SVG, AI, PSD, DOC, DOCX.',
       });
       return;
     }
@@ -898,10 +1003,10 @@ async function startServer() {
       return;
     }
     res.json({
-      fileName: path.basename(file.originalname).slice(0, 180),
+      fileName: path.basename(file.originalname || storedName).slice(0, 180),
       storedName,
       fileUrl: `/api/uploads/${storedName}`,
-      mimeType: file.mimetype || 'application/octet-stream',
+      mimeType: inferMimeType(ext, file.mimetype),
       fileSize: file.size,
     });
   });
@@ -913,10 +1018,10 @@ async function startServer() {
       res.status(400).json({ error: 'No payment receipt file uploaded' });
       return;
     }
-    const ext = path.extname(file.originalname).toLowerCase();
-    if (!RECEIPT_ALLOWED_EXTS.has(ext)) {
+    const ext = resolveUploadExtension(file.originalname, file.mimetype, RECEIPT_ALLOWED_EXTS);
+    if (!ext) {
       res.status(400).json({
-        error: 'Unsupported receipt file type. Only JPG, PNG, and PDF files are allowed.',
+        error: 'Unsupported receipt file type. Only JPG, PNG, WEBP, HEIC, and PDF files are allowed.',
       });
       return;
     }
@@ -941,19 +1046,20 @@ async function startServer() {
       return;
     }
     res.json({
-      fileName: path.basename(file.originalname).slice(0, 180),
+      fileName: path.basename(file.originalname || storedName).slice(0, 180),
       storedName,
       fileUrl: `/api/uploads/${storedName}`,
-      mimeType: file.mimetype || (ext === '.pdf' ? 'application/pdf' : 'image/png'),
+      mimeType: inferMimeType(ext, file.mimetype),
       fileSize: file.size,
     });
   });
 
-  // Chunked JSON upload fallback (works even behind strict multipart/size-limited proxies)
+  // Chunked JSON upload fallback (persisted to disk so sessions survive restarts without 404s)
+  type ChunkUploadKind = 'design' | 'receipt' | 'product' | 'client';
   interface ChunkUploadSession {
     uploadId: string;
     uid: string;
-    kind: 'design' | 'receipt';
+    kind: ChunkUploadKind;
     fileName: string;
     ext: string;
     mimeType: string;
@@ -965,48 +1071,142 @@ async function startServer() {
     createdAt: number;
   }
   const chunkSessions = new Map<string, ChunkUploadSession>();
-  const CHUNK_SESSION_TTL_MS = 15 * 60 * 1000;
+  const CHUNK_SESSION_TTL_MS = 30 * 60 * 1000;
   const MAX_CHUNK_RAW_BYTES = 600 * 1024;
   const MAX_CHUNK_BASE64_LEN = Math.ceil((MAX_CHUNK_RAW_BYTES / 3) * 4) + 16;
+
+  function getChunkMetaPath(uploadId: string): string {
+    return path.resolve(UPLOADS_TMP_DIR, `${path.basename(uploadId)}.meta.json`);
+  }
+
+  function saveChunkSession(session: ChunkUploadSession): void {
+    chunkSessions.set(session.uploadId, session);
+    const metaPath = getChunkMetaPath(session.uploadId);
+    if (metaPath.startsWith(UPLOADS_TMP_DIR + path.sep)) {
+      writeJsonAtomic(metaPath, session);
+    }
+  }
+
+  function loadChunkSession(uploadId: string): ChunkUploadSession | null {
+    if (!/^chk_[a-zA-Z0-9-]+$/.test(uploadId)) return null;
+    const cached = chunkSessions.get(uploadId);
+    if (cached && fs.existsSync(cached.tempPath)) {
+      return cached;
+    }
+    const metaPath = getChunkMetaPath(uploadId);
+    if (!metaPath.startsWith(UPLOADS_TMP_DIR + path.sep) || !fs.existsSync(metaPath)) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as ChunkUploadSession;
+      if (
+        !parsed ||
+        parsed.uploadId !== uploadId ||
+        Date.now() - Number(parsed.createdAt || 0) > CHUNK_SESSION_TTL_MS ||
+        !parsed.tempPath ||
+        !path.resolve(parsed.tempPath).startsWith(UPLOADS_TMP_DIR + path.sep) ||
+        !fs.existsSync(parsed.tempPath)
+      ) {
+        removeFileQuietly(metaPath);
+        if (parsed?.tempPath) removeFileQuietly(parsed.tempPath);
+        return null;
+      }
+      chunkSessions.set(uploadId, parsed);
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function deleteChunkSession(uploadId: string, tempPath?: string): void {
+    chunkSessions.delete(uploadId);
+    const metaPath = getChunkMetaPath(uploadId);
+    if (metaPath.startsWith(UPLOADS_TMP_DIR + path.sep)) {
+      removeFileQuietly(metaPath);
+    }
+    if (tempPath && path.resolve(tempPath).startsWith(UPLOADS_TMP_DIR + path.sep)) {
+      removeFileQuietly(tempPath);
+    }
+  }
 
   function cleanupExpiredChunkSessions() {
     const now = Date.now();
     for (const [id, session] of chunkSessions.entries()) {
       if (now - session.createdAt > CHUNK_SESSION_TTL_MS) {
-        chunkSessions.delete(id);
-        try {
-          if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
-        } catch {
-          // ignore cleanup error
-        }
+        deleteChunkSession(id, session.tempPath);
       }
     }
+    try {
+      if (fs.existsSync(UPLOADS_TMP_DIR)) {
+        for (const entry of fs.readdirSync(UPLOADS_TMP_DIR)) {
+          if (!entry.startsWith('chk_') && !entry.startsWith('wichk_')) continue;
+          const fullPath = path.resolve(UPLOADS_TMP_DIR, entry);
+          if (!fullPath.startsWith(UPLOADS_TMP_DIR + path.sep)) continue;
+          try {
+            const st = fs.statSync(fullPath);
+            if (now - st.mtimeMs > CHUNK_SESSION_TTL_MS) {
+              fs.unlinkSync(fullPath);
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
+  cleanupExpiredChunkSessions();
 
   app.post('/api/uploads/chunk-init', requireAuth, (req: AuthRequest, res) => {
     cleanupExpiredChunkSessions();
     const uid = req.user!.uid;
-    const kind = req.body?.kind === 'receipt' ? 'receipt' : req.body?.kind === 'design' ? 'design' : '';
+    const rawKind = String(req.body?.kind || '');
+    const kind: ChunkUploadKind | '' =
+      rawKind === 'receipt' || rawKind === 'design' || rawKind === 'product' || rawKind === 'client'
+        ? rawKind
+        : '';
     if (!kind) {
       res.status(400).json({ error: 'Invalid upload kind.' });
       return;
     }
 
+    if (kind === 'product' || kind === 'client') {
+      const email = req.user?.email?.toLowerCase();
+      if (req.isLocalCustomer || req.user?.email_verified !== true || !isAdminEmail(email)) {
+        res.status(403).json({ error: 'Forbidden: Administrator access required' });
+        return;
+      }
+    }
+
     const rawName = String(req.body?.fileName || '').trim();
-    const safeFileName = path.basename(rawName).slice(0, 180);
-    const ext = path.extname(safeFileName).toLowerCase();
-    const allowed = kind === 'receipt' ? RECEIPT_ALLOWED_EXTS : DESIGN_ALLOWED_EXTS;
-    if (!safeFileName || !allowed.has(ext)) {
+    const rawMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().slice(0, 120) : '';
+    const allowed =
+      kind === 'receipt'
+        ? RECEIPT_ALLOWED_EXTS
+        : kind === 'product' || kind === 'client'
+          ? IMAGE_ALLOWED_EXTS
+          : DESIGN_ALLOWED_EXTS;
+    const ext = resolveUploadExtension(rawName, rawMime, allowed);
+    const safeFileName = (path.basename(rawName || `upload${ext}`) || `upload${ext}`).slice(0, 180);
+    if (!ext) {
       res.status(400).json({
         error:
           kind === 'receipt'
-            ? 'Unsupported receipt file type. Only JPG, PNG, and PDF files are allowed.'
-            : 'Unsupported file type. Allowed: JPG, PNG, WEBP, PDF, SVG, AI, PSD, DOC, DOCX.',
+            ? 'Unsupported receipt file type. Only JPG, PNG, WEBP, HEIC, and PDF files are allowed.'
+            : kind === 'product' || kind === 'client'
+              ? 'Only JPG, PNG, and WEBP images are allowed.'
+              : 'Unsupported file type. Allowed: JPG, PNG, WEBP, GIF, HEIC, PDF, SVG, AI, PSD, DOC, DOCX.',
       });
       return;
     }
 
-    const maxBytes = kind === 'receipt' ? 10 * 1024 * 1024 : 15 * 1024 * 1024;
+    const maxBytes =
+      kind === 'product' || kind === 'client'
+        ? 5 * 1024 * 1024
+        : kind === 'receipt'
+          ? 10 * 1024 * 1024
+          : 15 * 1024 * 1024;
     const totalSize = Number(req.body?.totalSize || 0);
     if (!Number.isFinite(totalSize) || totalSize <= 0 || totalSize > maxBytes) {
       const mb = Math.round(maxBytes / (1024 * 1024));
@@ -1018,7 +1218,7 @@ async function startServer() {
     for (const s of chunkSessions.values()) {
       if (s.uid === uid) userActive += 1;
     }
-    if (userActive >= 20 || chunkSessions.size >= 100) {
+    if (userActive >= 25 || chunkSessions.size >= 150) {
       res.status(429).json({ error: 'Too many uploads in progress. Please wait a moment and try again.' });
       return;
     }
@@ -1039,22 +1239,21 @@ async function startServer() {
       return;
     }
 
-    const fallbackMime = ext === '.pdf' ? 'application/pdf' : ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'application/octet-stream';
-    const rawMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().slice(0, 120) : '';
-    chunkSessions.set(uploadId, {
+    const session: ChunkUploadSession = {
       uploadId,
       uid,
       kind,
       fileName: safeFileName,
       ext,
-      mimeType: rawMime && /^[a-zA-Z0-9.+/-]+$/.test(rawMime) ? rawMime : fallbackMime,
+      mimeType: inferMimeType(ext, rawMime),
       maxBytes,
       expectedBytes: Math.round(totalSize),
       writtenBytes: 0,
       receivedChunks: 0,
       tempPath,
       createdAt: Date.now(),
-    });
+    };
+    saveChunkSession(session);
 
     res.status(201).json({ uploadId });
   });
@@ -1062,7 +1261,7 @@ async function startServer() {
   app.post('/api/uploads/chunk', requireAuth, (req: AuthRequest, res) => {
     cleanupExpiredChunkSessions();
     const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId.trim() : '';
-    const session = chunkSessions.get(uploadId);
+    const session = loadChunkSession(uploadId);
     if (!session) {
       res.status(404).json({ error: 'Upload session not found or expired. Please try again.' });
       return;
@@ -1073,7 +1272,16 @@ async function startServer() {
     }
 
     const chunkIndex = Number(req.body?.chunkIndex);
-    if (!Number.isInteger(chunkIndex) || chunkIndex !== session.receivedChunks) {
+    if (!Number.isInteger(chunkIndex) || chunkIndex < 0) {
+      res.status(400).json({ error: 'Invalid upload chunk sequence.' });
+      return;
+    }
+    // Idempotent retry: chunk already written on server
+    if (chunkIndex < session.receivedChunks) {
+      res.json({ ok: true, duplicate: true, receivedChunks: session.receivedChunks, writtenBytes: session.writtenBytes });
+      return;
+    }
+    if (chunkIndex !== session.receivedChunks) {
       res.status(400).json({ error: 'Invalid upload chunk sequence.' });
       return;
     }
@@ -1090,12 +1298,7 @@ async function startServer() {
       return;
     }
     if (session.writtenBytes + buf.length > session.maxBytes) {
-      chunkSessions.delete(uploadId);
-      try {
-        if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
-      } catch {
-        // ignore
-      }
+      deleteChunkSession(uploadId, session.tempPath);
       res.status(400).json({ error: 'Uploaded file exceeds the maximum allowed size.' });
       return;
     }
@@ -1104,6 +1307,7 @@ async function startServer() {
       fs.appendFileSync(session.tempPath, buf);
       session.writtenBytes += buf.length;
       session.receivedChunks += 1;
+      saveChunkSession(session);
     } catch (err) {
       console.error('Chunk write error:', err);
       res.status(500).json({ error: 'Failed while saving file data. Please try again.' });
@@ -1116,7 +1320,7 @@ async function startServer() {
   app.post('/api/uploads/chunk-complete', requireAuth, (req: AuthRequest, res) => {
     cleanupExpiredChunkSessions();
     const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId.trim() : '';
-    const session = chunkSessions.get(uploadId);
+    const session = loadChunkSession(uploadId);
     if (!session) {
       res.status(404).json({ error: 'Upload session not found or expired. Please try again.' });
       return;
@@ -1128,40 +1332,41 @@ async function startServer() {
 
     const totalChunks = Number(req.body?.totalChunks);
     if (!Number.isInteger(totalChunks) || totalChunks !== session.receivedChunks || session.writtenBytes <= 0) {
-      chunkSessions.delete(uploadId);
-      try {
-        if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
-      } catch {
-        // ignore
-      }
+      deleteChunkSession(uploadId, session.tempPath);
       res.status(400).json({ error: 'Incomplete upload. Please try attaching the file again.' });
       return;
+    }
+
+    if (session.kind === 'client') {
+      try {
+        const finalBuf = fs.readFileSync(session.tempPath);
+        if (!matchesImageMagicBytes(finalBuf, session.ext)) {
+          deleteChunkSession(uploadId, session.tempPath);
+          res.status(400).json({ error: 'Uploaded file does not match a valid image format.' });
+          return;
+        }
+      } catch {
+        deleteChunkSession(uploadId, session.tempPath);
+        res.status(500).json({ error: 'Unable to validate uploaded image.' });
+        return;
+      }
     }
 
     const storedName = `${session.kind}_${crypto.randomUUID()}${session.ext}`;
     const targetPath = path.resolve(UPLOADS_DIR, storedName);
     if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
-      chunkSessions.delete(uploadId);
-      try {
-        if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
-      } catch {
-        // ignore
-      }
+      deleteChunkSession(uploadId, session.tempPath);
       res.status(400).json({ error: 'Invalid upload destination.' });
       return;
     }
 
-    chunkSessions.delete(uploadId);
     try {
       fs.mkdirSync(UPLOADS_DIR, { recursive: true });
       fs.renameSync(session.tempPath, targetPath);
+      deleteChunkSession(uploadId);
     } catch (err) {
       console.error('Chunk finalize error:', err);
-      try {
-        if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
-      } catch {
-        // ignore
-      }
+      deleteChunkSession(uploadId, session.tempPath);
       res.status(500).json({ error: 'Unable to finalize uploaded file. Please try again.' });
       return;
     }
@@ -1182,8 +1387,8 @@ async function startServer() {
       res.status(400).json({ error: 'No Facebook follow proof screenshot uploaded.' });
       return;
     }
-    const ext = path.extname(file.originalname).toLowerCase();
-    if (!IMAGE_ALLOWED_EXTS.has(ext)) {
+    const ext = resolveUploadExtension(file.originalname, file.mimetype, IMAGE_ALLOWED_EXTS);
+    if (!ext) {
       res.status(400).json({
         error: 'Unsupported screenshot format. Only JPG, PNG, and WEBP images are allowed.',
       });
@@ -1201,12 +1406,19 @@ async function startServer() {
       return;
     }
 
-    fs.writeFileSync(targetPath, file.buffer);
+    try {
+      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+      fs.writeFileSync(targetPath, file.buffer);
+    } catch (err) {
+      console.error('FB proof write error:', err);
+      res.status(500).json({ error: 'Unable to save screenshot right now. Please try again.' });
+      return;
+    }
     res.json({
-      fileName: path.basename(file.originalname).slice(0, 180),
+      fileName: path.basename(file.originalname || storedName).slice(0, 180),
       storedName,
       fileUrl: `/api/uploads/${storedName}`,
-      mimeType: file.mimetype || 'image/png',
+      mimeType: inferMimeType(ext, file.mimetype),
       fileSize: file.size,
     });
   });
@@ -1310,8 +1522,8 @@ async function startServer() {
         res.status(400).json({ error: 'Please select a screenshot image to verify.' });
         return;
       }
-      const ext = path.extname(file.originalname).toLowerCase();
-      if (!IMAGE_ALLOWED_EXTS.has(ext)) {
+      const ext = resolveUploadExtension(file.originalname, file.mimetype, IMAGE_ALLOWED_EXTS);
+      if (!ext) {
         res.status(400).json({
           error: 'Unsupported screenshot format. Only JPG, PNG, and WEBP images are allowed.',
         });
@@ -1337,10 +1549,17 @@ async function startServer() {
         res.status(400).json({ error: 'Invalid upload path' });
         return;
       }
-      fs.writeFileSync(targetPath, file.buffer);
+      try {
+        fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+        fs.writeFileSync(targetPath, file.buffer);
+      } catch (err) {
+        console.error('FB verify proof write error:', err);
+        res.status(500).json({ error: 'Unable to save screenshot right now. Please try again.' });
+        return;
+      }
 
       const fileMeta = {
-        fileName: path.basename(file.originalname).slice(0, 180),
+        fileName: path.basename(file.originalname || storedName).slice(0, 180),
         storedName,
         fileUrl: `/api/uploads/${storedName}`,
         mimeType:
@@ -1560,8 +1779,8 @@ async function startServer() {
       res.status(400).json({ error: 'No image file uploaded' });
       return;
     }
-    const ext = path.extname(file.originalname).toLowerCase();
-    if (!IMAGE_ALLOWED_EXTS.has(ext)) {
+    const ext = resolveUploadExtension(file.originalname, file.mimetype, IMAGE_ALLOWED_EXTS);
+    if (!ext) {
       res.status(400).json({ error: 'Only JPG, PNG, and WEBP product images are allowed.' });
       return;
     }
@@ -1586,10 +1805,10 @@ async function startServer() {
       return;
     }
     res.json({
-      fileName: path.basename(file.originalname).slice(0, 180),
+      fileName: path.basename(file.originalname || storedName).slice(0, 180),
       storedName,
       fileUrl: `/api/uploads/${storedName}`,
-      mimeType: file.mimetype,
+      mimeType: inferMimeType(ext, file.mimetype),
       fileSize: file.size,
     });
   });
@@ -1623,7 +1842,7 @@ async function startServer() {
       fileName: path.basename(file.originalname).slice(0, 180),
       storedName,
       fileUrl: `/api/uploads/${storedName}`,
-      mimeType: file.mimetype,
+      mimeType: inferMimeType(ext, file.mimetype),
       fileSize: file.size,
     });
   });
@@ -1646,7 +1865,12 @@ async function startServer() {
     }
 
     const ext = path.extname(safeName).toLowerCase();
+    const mime = SERVER_EXT_TO_MIME[ext];
+    if (mime) {
+      res.setHeader('Content-Type', mime);
+    }
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
     if (INLINE_SAFE_IMAGE_EXTS.has(ext) || AUDIO_ALLOWED_EXTS.has(ext)) {
       res.setHeader('Content-Disposition', `inline; filename="${safeName}"`);
     } else {
@@ -2751,8 +2975,8 @@ async function startServer() {
         res.status(400).json({ error: 'No image file uploaded.' });
         return;
       }
-      const ext = path.extname(file.originalname).toLowerCase();
-      if (!IMAGE_ALLOWED_EXTS.has(ext)) {
+      const ext = resolveUploadExtension(file.originalname, file.mimetype, IMAGE_ALLOWED_EXTS);
+      if (!ext) {
         res.status(400).json({ error: 'Only JPG, PNG, and WEBP images are allowed.' });
         return;
       }
@@ -2761,7 +2985,7 @@ async function startServer() {
         return;
       }
       if (!matchesImageMagicBytes(file.buffer, ext)) {
-        res.status(400).json({ error: 'Uploaded file does not match a valid JPG, PNG, or WEBP image.' });
+        res.status(400).json({ error: 'Uploaded file does not match a valid image format.' });
         return;
       }
 
@@ -2781,10 +3005,10 @@ async function startServer() {
         return;
       }
       res.json({
-        fileName: path.basename(file.originalname).slice(0, 180),
+        fileName: path.basename(file.originalname || storedName).slice(0, 180),
         storedName,
         fileUrl: `/api/uploads/${storedName}`,
-        mimeType: file.mimetype,
+        mimeType: inferMimeType(ext, file.mimetype),
         fileSize: file.size,
       });
     },
@@ -4221,16 +4445,65 @@ async function startServer() {
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 
+  function getWalkInMetaPath(uploadId: string): string {
+    return path.resolve(UPLOADS_TMP_DIR, `${path.basename(uploadId)}.meta.json`);
+  }
+
+  function saveWalkInChunkSession(session: WalkInChunkSession): void {
+    walkInChunkSessions.set(session.uploadId, session);
+    const metaPath = getWalkInMetaPath(session.uploadId);
+    if (metaPath.startsWith(UPLOADS_TMP_DIR + path.sep)) {
+      writeJsonAtomic(metaPath, session);
+    }
+  }
+
+  function loadWalkInChunkSession(uploadId: string): WalkInChunkSession | null {
+    if (!/^wichk_[a-zA-Z0-9-]+$/.test(uploadId)) return null;
+    const cached = walkInChunkSessions.get(uploadId);
+    if (cached && fs.existsSync(cached.tempPath)) {
+      return cached;
+    }
+    const metaPath = getWalkInMetaPath(uploadId);
+    if (!metaPath.startsWith(UPLOADS_TMP_DIR + path.sep) || !fs.existsSync(metaPath)) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as WalkInChunkSession;
+      if (
+        !parsed ||
+        parsed.uploadId !== uploadId ||
+        Date.now() - Number(parsed.createdAt || 0) > CHUNK_SESSION_TTL_MS ||
+        !parsed.tempPath ||
+        !path.resolve(parsed.tempPath).startsWith(UPLOADS_TMP_DIR + path.sep) ||
+        !fs.existsSync(parsed.tempPath)
+      ) {
+        removeFileQuietly(metaPath);
+        if (parsed?.tempPath) removeFileQuietly(parsed.tempPath);
+        return null;
+      }
+      walkInChunkSessions.set(uploadId, parsed);
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function deleteWalkInChunkSession(uploadId: string, tempPath?: string): void {
+    walkInChunkSessions.delete(uploadId);
+    const metaPath = getWalkInMetaPath(uploadId);
+    if (metaPath.startsWith(UPLOADS_TMP_DIR + path.sep)) {
+      removeFileQuietly(metaPath);
+    }
+    if (tempPath && path.resolve(tempPath).startsWith(UPLOADS_TMP_DIR + path.sep)) {
+      removeFileQuietly(tempPath);
+    }
+  }
+
   function cleanupExpiredWalkInChunks() {
     const now = Date.now();
     for (const [id, session] of walkInChunkSessions.entries()) {
-      if (now - session.createdAt > 15 * 60 * 1000) {
-        walkInChunkSessions.delete(id);
-        try {
-          if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
-        } catch {
-          // ignore
-        }
+      if (now - session.createdAt > CHUNK_SESSION_TTL_MS) {
+        deleteWalkInChunkSession(id, session.tempPath);
       }
     }
   }
@@ -4246,9 +4519,9 @@ async function startServer() {
       res.status(400).json({ error: 'No image or file attached.' });
       return;
     }
-    const ext = path.extname(file.originalname).toLowerCase();
-    if (!WALK_IN_ALLOWED_EXTS.has(ext)) {
-      res.status(400).json({ error: 'Only JPG, PNG, WEBP images and PDF files are allowed for Walk-In.' });
+    const ext = resolveUploadExtension(file.originalname, file.mimetype, WALK_IN_ALLOWED_EXTS);
+    if (!ext) {
+      res.status(400).json({ error: 'Only images (JPG, PNG, WEBP, GIF, HEIC) and PDF files are allowed for Walk-In.' });
       return;
     }
     if (file.size <= 0 || file.size > WALK_IN_MAX_FILE_BYTES) {
@@ -4272,12 +4545,11 @@ async function startServer() {
       return;
     }
 
-    const fallbackMime = ext === '.pdf' ? 'application/pdf' : ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
     res.json({
-      fileName: path.basename(file.originalname).slice(0, 180),
+      fileName: path.basename(file.originalname || storedName).slice(0, 180),
       storedName,
       fileUrl: `/api/uploads/${storedName}`,
-      mimeType: file.mimetype || fallbackMime,
+      mimeType: inferMimeType(ext, file.mimetype),
       fileSize: file.size,
     });
   });
@@ -4289,10 +4561,12 @@ async function startServer() {
       res.status(429).json({ error: 'Too many uploads. Please wait a few minutes and try again.' });
       return;
     }
-    const safeFileName = path.basename(String(req.body?.fileName || '').trim()).slice(0, 180);
-    const ext = path.extname(safeFileName).toLowerCase();
-    if (!safeFileName || !WALK_IN_ALLOWED_EXTS.has(ext)) {
-      res.status(400).json({ error: 'Only JPG, PNG, WEBP images and PDF files are allowed for Walk-In.' });
+    const rawName = String(req.body?.fileName || '').trim();
+    const rawMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().slice(0, 120) : '';
+    const ext = resolveUploadExtension(rawName, rawMime, WALK_IN_ALLOWED_EXTS);
+    const safeFileName = (path.basename(rawName || `upload${ext}`) || `upload${ext}`).slice(0, 180);
+    if (!ext) {
+      res.status(400).json({ error: 'Only images (JPG, PNG, WEBP, GIF, HEIC) and PDF files are allowed for Walk-In.' });
       return;
     }
     const totalSize = Number(req.body?.totalSize || 0);
@@ -4300,7 +4574,7 @@ async function startServer() {
       res.status(400).json({ error: 'Each file must be between 1 byte and 15MB.' });
       return;
     }
-    if (walkInChunkSessions.size >= 100) {
+    if (walkInChunkSessions.size >= 150) {
       res.status(429).json({ error: 'Server busy with uploads. Please try again in a moment.' });
       return;
     }
@@ -4318,14 +4592,12 @@ async function startServer() {
       res.status(500).json({ error: 'Unable to initialize upload.' });
       return;
     }
-    const fallbackMime = ext === '.pdf' ? 'application/pdf' : ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
-    const rawMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().slice(0, 120) : '';
-    walkInChunkSessions.set(uploadId, {
+    saveWalkInChunkSession({
       uploadId,
       uploadToken,
       fileName: safeFileName,
       ext,
-      mimeType: rawMime && /^[a-zA-Z0-9.+/-]+$/.test(rawMime) ? rawMime : fallbackMime,
+      mimeType: inferMimeType(ext, rawMime),
       writtenBytes: 0,
       receivedChunks: 0,
       tempPath,
@@ -4338,7 +4610,7 @@ async function startServer() {
     cleanupExpiredWalkInChunks();
     const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId.trim() : '';
     const uploadToken = typeof req.body?.uploadToken === 'string' ? req.body.uploadToken.trim() : '';
-    const session = walkInChunkSessions.get(uploadId);
+    const session = loadWalkInChunkSession(uploadId);
     if (!session) {
       res.status(404).json({ error: 'Upload session expired. Please try again.' });
       return;
@@ -4348,7 +4620,16 @@ async function startServer() {
       return;
     }
     const chunkIndex = Number(req.body?.chunkIndex);
-    if (!Number.isInteger(chunkIndex) || chunkIndex !== session.receivedChunks) {
+    if (!Number.isInteger(chunkIndex) || chunkIndex < 0) {
+      res.status(400).json({ error: 'Invalid chunk sequence.' });
+      return;
+    }
+    // Idempotent retry: chunk already written on server
+    if (chunkIndex < session.receivedChunks) {
+      res.json({ ok: true, duplicate: true });
+      return;
+    }
+    if (chunkIndex !== session.receivedChunks) {
       res.status(400).json({ error: 'Invalid chunk sequence.' });
       return;
     }
@@ -4363,12 +4644,7 @@ async function startServer() {
       return;
     }
     if (session.writtenBytes + buf.length > WALK_IN_MAX_FILE_BYTES) {
-      walkInChunkSessions.delete(uploadId);
-      try {
-        if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
-      } catch {
-        // ignore
-      }
+      deleteWalkInChunkSession(uploadId, session.tempPath);
       res.status(400).json({ error: 'File exceeds 15MB maximum size.' });
       return;
     }
@@ -4376,6 +4652,7 @@ async function startServer() {
       fs.appendFileSync(session.tempPath, buf);
       session.writtenBytes += buf.length;
       session.receivedChunks += 1;
+      saveWalkInChunkSession(session);
     } catch {
       res.status(500).json({ error: 'Failed saving file chunk.' });
       return;
@@ -4387,7 +4664,7 @@ async function startServer() {
     cleanupExpiredWalkInChunks();
     const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId.trim() : '';
     const uploadToken = typeof req.body?.uploadToken === 'string' ? req.body.uploadToken.trim() : '';
-    const session = walkInChunkSessions.get(uploadId);
+    const session = loadWalkInChunkSession(uploadId);
     if (!session) {
       res.status(404).json({ error: 'Upload session expired. Please try again.' });
       return;
@@ -4398,32 +4675,23 @@ async function startServer() {
     }
     const totalChunks = Number(req.body?.totalChunks);
     if (!Number.isInteger(totalChunks) || totalChunks !== session.receivedChunks || session.writtenBytes <= 0) {
-      walkInChunkSessions.delete(uploadId);
-      try {
-        if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
-      } catch {
-        // ignore
-      }
+      deleteWalkInChunkSession(uploadId, session.tempPath);
       res.status(400).json({ error: 'Incomplete upload. Please try again.' });
       return;
     }
     const storedName = `walkin_${crypto.randomUUID()}${session.ext}`;
     const targetPath = path.resolve(UPLOADS_DIR, storedName);
     if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
-      walkInChunkSessions.delete(uploadId);
+      deleteWalkInChunkSession(uploadId, session.tempPath);
       res.status(400).json({ error: 'Invalid upload destination.' });
       return;
     }
-    walkInChunkSessions.delete(uploadId);
     try {
       fs.mkdirSync(UPLOADS_DIR, { recursive: true });
       fs.renameSync(session.tempPath, targetPath);
+      deleteWalkInChunkSession(uploadId);
     } catch {
-      try {
-        if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
-      } catch {
-        // ignore
-      }
+      deleteWalkInChunkSession(uploadId, session.tempPath);
       res.status(500).json({ error: 'Unable to finalize upload.' });
       return;
     }

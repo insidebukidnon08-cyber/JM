@@ -136,12 +136,10 @@ export function ServiceOrderModal({
     const toUpload = fileList.slice(0, remainingSlots);
     setUploading(true);
     try {
-      const newlyUploaded: UploadedFileMeta[] = [];
       for (const file of toUpload) {
         const uploaded = await uploadCustomerFile(file, 'design');
-        newlyUploaded.push(uploaded);
+        setUploadedFiles((prev) => [...prev, uploaded].slice(0, 10));
       }
-      setUploadedFiles((prev) => [...prev, ...newlyUploaded].slice(0, 10));
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Failed to upload file(s).');
     } finally {
