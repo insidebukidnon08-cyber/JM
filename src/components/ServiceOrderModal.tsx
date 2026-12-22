@@ -19,15 +19,18 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import type { LocalCustomerUser } from '../lib/localAuth';
 import { BUSINESS_LOGO_URL } from '../data/seedCatalog';
 import { authFetch, parseJsonResponse } from '../lib/firebase';
 import { formatPhp } from '../lib/firestoreStore';
+import { uploadCustomerFile } from '../lib/uploadFile';
 import { getColorSwatchHex, getProductSpecOptions } from '../lib/pricing';
 import type { PriceOption, Product, UploadedFileMeta } from '../types';
 
 interface ServiceOrderModalProps {
   product: Product | null;
   user: User | null;
+  localUser?: LocalCustomerUser | null;
   isFavorite?: boolean;
   onToggleFavorite?: (productId: string) => void;
   onClose: () => void;
@@ -44,12 +47,14 @@ interface ServiceOrderModalProps {
 export function ServiceOrderModal({
   product,
   user,
+  localUser = null,
   isFavorite = false,
   onToggleFavorite,
   onClose,
   onOpenAuth,
   onAddToCart,
 }: ServiceOrderModalProps) {
+  const isSignedIn = Boolean(user || localUser);
   const [quantity, setQuantity] = useState(1);
   const [selectedOptionId, setSelectedOptionId] = useState('');
   const [selectedPaperType, setSelectedPaperType] = useState('');
@@ -109,18 +114,20 @@ export function ServiceOrderModal({
   }
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const fileList = Array.from(e.target.files || []);
-    e.target.value = '';
+    const input = e.currentTarget;
+    const fileList = Array.from(input.files || []);
     if (fileList.length === 0) return;
     setUploadError('');
 
     const remainingSlots = Math.max(0, 10 - uploadedFiles.length);
     if (remainingSlots <= 0) {
+      input.value = '';
       setUploadError('You can attach up to 10 design files per item.');
       return;
     }
 
-    if (!user) {
+    if (!isSignedIn) {
+      input.value = '';
       setUploadError('Please sign in first to upload your design files.');
       onOpenAuth?.();
       return;
@@ -131,31 +138,14 @@ export function ServiceOrderModal({
     try {
       const newlyUploaded: UploadedFileMeta[] = [];
       for (const file of toUpload) {
-        const formData = new FormData();
-        formData.append('file', file);
-        const resp = await authFetch('/api/uploads/design', {
-          method: 'POST',
-          body: formData,
-        });
-        const json = await parseJsonResponse<UploadedFileMeta & { error?: string }>(
-          resp,
-          `Failed to upload ${file.name} because the upload server is unavailable.`,
-        );
-        if (!resp.ok || !json) {
-          throw new Error(json?.error || `Failed to upload ${file.name}`);
-        }
-        newlyUploaded.push({
-          fileName: json.fileName,
-          storedName: json.storedName,
-          fileUrl: json.fileUrl,
-          mimeType: json.mimeType,
-          fileSize: json.fileSize,
-        });
+        const uploaded = await uploadCustomerFile(file, 'design');
+        newlyUploaded.push(uploaded);
       }
       setUploadedFiles((prev) => [...prev, ...newlyUploaded].slice(0, 10));
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Failed to upload file(s).');
     } finally {
+      input.value = '';
       setUploading(false);
     }
   };
@@ -678,9 +668,9 @@ export function ServiceOrderModal({
                         ? `Add more files (${uploadedFiles.length}/10 attached)`
                         : 'Tap to upload design file(s) — JPG, PNG, PDF'}
                   </span>
-                  {!user && (
+                  {!isSignedIn && (
                     <span className="text-[11px] text-[#89818A]">
-                      Quick Google Sign-In required before upload
+                      Sign in required before upload
                     </span>
                   )}
                   <input

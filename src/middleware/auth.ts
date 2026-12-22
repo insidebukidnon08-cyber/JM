@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { adminAuth } from '../lib/firebase-admin.ts';
+import { verifyLocalSessionToken } from './localAuth.ts';
 
 export const PRIMARY_ADMIN_EMAIL = 'mjay63510@gmail.com';
 export const ADMIN_EMAILS = ['mjay63510@gmail.com', 'insidebukidnon08@gmail.com'] as const;
@@ -13,6 +14,7 @@ export function isAdminEmail(email?: string | null): boolean {
 
 export interface AuthRequest extends Request {
   user?: DecodedIdToken;
+  isLocalCustomer?: boolean;
 }
 
 export const requireAuth = async (
@@ -32,7 +34,25 @@ export const requireAuth = async (
     return;
   }
 
+  if (token.startsWith('loc_')) {
+    const localPayload = verifyLocalSessionToken(token);
+    if (!localPayload) {
+      res.status(401).json({ error: 'Unauthorized: Invalid or expired session token' });
+      return;
+    }
+    req.isLocalCustomer = true;
+    req.user = {
+      uid: localPayload.uid,
+      email: localPayload.email || undefined,
+      name: localPayload.name || localPayload.username,
+      email_verified: false,
+    } as unknown as DecodedIdToken;
+    next();
+    return;
+  }
+
   try {
+    req.isLocalCustomer = false;
     req.user = await adminAuth.verifyIdToken(token);
     next();
   } catch (error) {
@@ -47,6 +67,10 @@ export const requireAdmin = async (
   next: NextFunction,
 ): Promise<void> => {
   await requireAuth(req, res, () => {
+    if (req.isLocalCustomer) {
+      res.status(403).json({ error: 'Forbidden: Administrator access requires verified Google sign-in' });
+      return;
+    }
     const email = req.user?.email?.toLowerCase();
     const emailVerified = req.user?.email_verified === true;
     if (!emailVerified || !isAdminEmail(email)) {

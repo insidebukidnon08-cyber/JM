@@ -54,6 +54,7 @@ import {
   signInWithGoogleRedirect,
   type ParsedAuthError,
 } from '../lib/firebase';
+import { uploadCustomerFile } from '../lib/uploadFile';
 import {
   applyCustomOrderPricingAdmin,
   approveOrderPaymentAdmin,
@@ -1145,34 +1146,21 @@ export function AdminPortal({
   };
 
   const handleUploadDraft = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !selectedOrder) return;
+    const input = e.currentTarget;
+    const file = input.files?.[0];
+    if (!file || !selectedOrder) {
+      input.value = '';
+      return;
+    }
     setUploadingDraft(true);
     setDraftError('');
     try {
-      const formData = new FormData();
-      formData.append('file', file);
-      const resp = await authFetch('/api/uploads/design', {
-        method: 'POST',
-        body: formData,
-      });
-      const json = await parseJsonResponse<{
-        error?: string;
-        fileName: string;
-        storedName: string;
-        fileUrl: string;
-        mimeType: string;
-        fileSize: number;
-      }>(resp, 'Draft upload failed because the upload server is unavailable.');
-      if (!resp.ok || !json) {
-        throw new Error(json?.error || 'Draft upload failed.');
-      }
+      const uploaded = await uploadCustomerFile(file, 'design');
       const nextVersion = await uploadOrderDraftAdmin({
         orderId: selectedOrder.id,
         orderCode: selectedOrder.orderCode,
         orderUserId: selectedOrder.userId,
-        draftFile: json,
+        draftFile: uploaded,
         layoutAdminNote: draftAdminNote,
         actorName: adminAccess?.staffName || user?.displayName || user?.email || "JM's Studio",
         prevVersion: selectedOrder.proofVersion || 0,
@@ -1201,9 +1189,9 @@ export function AdminPortal({
         prev
           ? {
               ...prev,
-              draftUrl: json.fileUrl,
-              draftFileName: json.fileName,
-              draftMimeType: json.mimeType,
+              draftUrl: uploaded.fileUrl,
+              draftFileName: uploaded.fileName,
+              draftMimeType: uploaded.mimeType,
               proofVersion: nextVersion,
               layoutApprovalStatus: 'PENDING_APPROVAL',
               layoutAdminNote: draftAdminNote.trim(),
@@ -1217,6 +1205,7 @@ export function AdminPortal({
     } catch (err) {
       setDraftError(err instanceof Error ? err.message : 'Failed to upload layout draft.');
     } finally {
+      input.value = '';
       setUploadingDraft(false);
     }
   };

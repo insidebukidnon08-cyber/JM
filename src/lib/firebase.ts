@@ -19,6 +19,7 @@ import {
   getDocFromServer,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { getLocalAuthToken } from './localAuth';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -293,16 +294,21 @@ export function handleFirestoreError(
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   await auth.authStateReady();
   const user = auth.currentUser;
-  if (!user) {
+  let token = '';
+  if (user) {
+    token = await user.getIdToken();
+  } else {
+    token = getLocalAuthToken() || '';
+  }
+  if (!token) {
     throw new Error('Please sign in to continue.');
   }
-  const token = await user.getIdToken();
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${token}`);
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(input, { ...init, headers });
+  return fetch(input, { credentials: 'same-origin', ...init, headers });
 }
 
 export async function parseJsonResponse<T = Record<string, unknown>>(

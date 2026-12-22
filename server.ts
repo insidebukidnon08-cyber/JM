@@ -8,11 +8,18 @@ import nodemailer from 'nodemailer';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { requireAuth, requireAdmin, PRIMARY_ADMIN_EMAIL, isAdminEmail, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  createLocalSessionToken,
+  hashPasswordScrypt,
+  verifyLocalSessionToken,
+  verifyPasswordScrypt,
+} from './src/middleware/localAuth.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
 const UPLOADS_DIR = path.resolve(ROOT_DIR, 'uploads');
+const UPLOADS_TMP_DIR = path.resolve(UPLOADS_DIR, '.tmp');
 const DATA_DIR = path.resolve(ROOT_DIR, 'data');
 const LEDGER_FILE = path.resolve(DATA_DIR, 'paymongo-ledger.json');
 const PROMOS_FILE = path.resolve(DATA_DIR, 'promotions.json');
@@ -22,8 +29,11 @@ const ANALYTICS_FILE = path.resolve(DATA_DIR, 'site-analytics.json');
 const SEAL_KEY_FILE = path.resolve(DATA_DIR, 'site-seal-key.json');
 const FEATURED_CLIENTS_FILE = path.resolve(DATA_DIR, 'featured-clients.json');
 const EMAIL_AUTOMATION_FILE = path.resolve(DATA_DIR, 'email-automation.json');
+const LOCAL_ACCOUNTS_FILE = path.resolve(DATA_DIR, 'local-accounts.json');
+const LOCAL_ORDERS_FILE = path.resolve(DATA_DIR, 'local-orders.json');
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+fs.mkdirSync(UPLOADS_TMP_DIR, { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 interface SiteSealKeyState {
@@ -872,7 +882,14 @@ async function startServer() {
       return;
     }
 
-    fs.writeFileSync(targetPath, file.buffer);
+    try {
+      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+      fs.writeFileSync(targetPath, file.buffer);
+    } catch (err) {
+      console.error('Design upload write error:', err);
+      res.status(500).json({ error: 'Unable to save uploaded file. Please try again.' });
+      return;
+    }
     res.json({
       fileName: path.basename(file.originalname).slice(0, 180),
       storedName,
@@ -908,13 +925,246 @@ async function startServer() {
       return;
     }
 
-    fs.writeFileSync(targetPath, file.buffer);
+    try {
+      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+      fs.writeFileSync(targetPath, file.buffer);
+    } catch (err) {
+      console.error('Receipt upload write error:', err);
+      res.status(500).json({ error: 'Unable to save uploaded receipt. Please try again.' });
+      return;
+    }
     res.json({
       fileName: path.basename(file.originalname).slice(0, 180),
       storedName,
       fileUrl: `/api/uploads/${storedName}`,
       mimeType: file.mimetype || (ext === '.pdf' ? 'application/pdf' : 'image/png'),
       fileSize: file.size,
+    });
+  });
+
+  // Chunked JSON upload fallback (works even behind strict multipart/size-limited proxies)
+  interface ChunkUploadSession {
+    uploadId: string;
+    uid: string;
+    kind: 'design' | 'receipt';
+    fileName: string;
+    ext: string;
+    mimeType: string;
+    maxBytes: number;
+    expectedBytes: number;
+    writtenBytes: number;
+    receivedChunks: number;
+    tempPath: string;
+    createdAt: number;
+  }
+  const chunkSessions = new Map<string, ChunkUploadSession>();
+  const CHUNK_SESSION_TTL_MS = 15 * 60 * 1000;
+  const MAX_CHUNK_RAW_BYTES = 600 * 1024;
+  const MAX_CHUNK_BASE64_LEN = Math.ceil((MAX_CHUNK_RAW_BYTES / 3) * 4) + 16;
+
+  function cleanupExpiredChunkSessions() {
+    const now = Date.now();
+    for (const [id, session] of chunkSessions.entries()) {
+      if (now - session.createdAt > CHUNK_SESSION_TTL_MS) {
+        chunkSessions.delete(id);
+        try {
+          if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+    }
+  }
+
+  app.post('/api/uploads/chunk-init', requireAuth, (req: AuthRequest, res) => {
+    cleanupExpiredChunkSessions();
+    const uid = req.user!.uid;
+    const kind = req.body?.kind === 'receipt' ? 'receipt' : req.body?.kind === 'design' ? 'design' : '';
+    if (!kind) {
+      res.status(400).json({ error: 'Invalid upload kind.' });
+      return;
+    }
+
+    const rawName = String(req.body?.fileName || '').trim();
+    const safeFileName = path.basename(rawName).slice(0, 180);
+    const ext = path.extname(safeFileName).toLowerCase();
+    const allowed = kind === 'receipt' ? RECEIPT_ALLOWED_EXTS : DESIGN_ALLOWED_EXTS;
+    if (!safeFileName || !allowed.has(ext)) {
+      res.status(400).json({
+        error:
+          kind === 'receipt'
+            ? 'Unsupported receipt file type. Only JPG, PNG, and PDF files are allowed.'
+            : 'Unsupported file type. Allowed: JPG, PNG, WEBP, PDF, SVG, AI, PSD, DOC, DOCX.',
+      });
+      return;
+    }
+
+    const maxBytes = kind === 'receipt' ? 10 * 1024 * 1024 : 15 * 1024 * 1024;
+    const totalSize = Number(req.body?.totalSize || 0);
+    if (!Number.isFinite(totalSize) || totalSize <= 0 || totalSize > maxBytes) {
+      const mb = Math.round(maxBytes / (1024 * 1024));
+      res.status(400).json({ error: `File must be between 1 byte and ${mb}MB.` });
+      return;
+    }
+
+    let userActive = 0;
+    for (const s of chunkSessions.values()) {
+      if (s.uid === uid) userActive += 1;
+    }
+    if (userActive >= 20 || chunkSessions.size >= 100) {
+      res.status(429).json({ error: 'Too many uploads in progress. Please wait a moment and try again.' });
+      return;
+    }
+
+    const uploadId = `chk_${crypto.randomUUID()}`;
+    const tempPath = path.resolve(UPLOADS_TMP_DIR, `${uploadId}.part`);
+    if (!tempPath.startsWith(UPLOADS_TMP_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+
+    try {
+      fs.mkdirSync(UPLOADS_TMP_DIR, { recursive: true });
+      fs.writeFileSync(tempPath, Buffer.alloc(0));
+    } catch (err) {
+      console.error('Chunk init error:', err);
+      res.status(500).json({ error: 'Unable to initialize file upload.' });
+      return;
+    }
+
+    const fallbackMime = ext === '.pdf' ? 'application/pdf' : ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'application/octet-stream';
+    const rawMime = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().slice(0, 120) : '';
+    chunkSessions.set(uploadId, {
+      uploadId,
+      uid,
+      kind,
+      fileName: safeFileName,
+      ext,
+      mimeType: rawMime && /^[a-zA-Z0-9.+/-]+$/.test(rawMime) ? rawMime : fallbackMime,
+      maxBytes,
+      expectedBytes: Math.round(totalSize),
+      writtenBytes: 0,
+      receivedChunks: 0,
+      tempPath,
+      createdAt: Date.now(),
+    });
+
+    res.status(201).json({ uploadId });
+  });
+
+  app.post('/api/uploads/chunk', requireAuth, (req: AuthRequest, res) => {
+    cleanupExpiredChunkSessions();
+    const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId.trim() : '';
+    const session = chunkSessions.get(uploadId);
+    if (!session) {
+      res.status(404).json({ error: 'Upload session not found or expired. Please try again.' });
+      return;
+    }
+    if (session.uid !== req.user!.uid) {
+      res.status(403).json({ error: 'Forbidden: Upload session belongs to another user.' });
+      return;
+    }
+
+    const chunkIndex = Number(req.body?.chunkIndex);
+    if (!Number.isInteger(chunkIndex) || chunkIndex !== session.receivedChunks) {
+      res.status(400).json({ error: 'Invalid upload chunk sequence.' });
+      return;
+    }
+
+    const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
+    if (!dataBase64 || dataBase64.length > MAX_CHUNK_BASE64_LEN) {
+      res.status(400).json({ error: 'Invalid or oversized upload chunk.' });
+      return;
+    }
+
+    const buf = Buffer.from(dataBase64, 'base64');
+    if (buf.length === 0 || buf.length > MAX_CHUNK_RAW_BYTES) {
+      res.status(400).json({ error: 'Invalid chunk byte size.' });
+      return;
+    }
+    if (session.writtenBytes + buf.length > session.maxBytes) {
+      chunkSessions.delete(uploadId);
+      try {
+        if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
+      } catch {
+        // ignore
+      }
+      res.status(400).json({ error: 'Uploaded file exceeds the maximum allowed size.' });
+      return;
+    }
+
+    try {
+      fs.appendFileSync(session.tempPath, buf);
+      session.writtenBytes += buf.length;
+      session.receivedChunks += 1;
+    } catch (err) {
+      console.error('Chunk write error:', err);
+      res.status(500).json({ error: 'Failed while saving file data. Please try again.' });
+      return;
+    }
+
+    res.json({ ok: true, receivedChunks: session.receivedChunks, writtenBytes: session.writtenBytes });
+  });
+
+  app.post('/api/uploads/chunk-complete', requireAuth, (req: AuthRequest, res) => {
+    cleanupExpiredChunkSessions();
+    const uploadId = typeof req.body?.uploadId === 'string' ? req.body.uploadId.trim() : '';
+    const session = chunkSessions.get(uploadId);
+    if (!session) {
+      res.status(404).json({ error: 'Upload session not found or expired. Please try again.' });
+      return;
+    }
+    if (session.uid !== req.user!.uid) {
+      res.status(403).json({ error: 'Forbidden: Upload session belongs to another user.' });
+      return;
+    }
+
+    const totalChunks = Number(req.body?.totalChunks);
+    if (!Number.isInteger(totalChunks) || totalChunks !== session.receivedChunks || session.writtenBytes <= 0) {
+      chunkSessions.delete(uploadId);
+      try {
+        if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
+      } catch {
+        // ignore
+      }
+      res.status(400).json({ error: 'Incomplete upload. Please try attaching the file again.' });
+      return;
+    }
+
+    const storedName = `${session.kind}_${crypto.randomUUID()}${session.ext}`;
+    const targetPath = path.resolve(UPLOADS_DIR, storedName);
+    if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+      chunkSessions.delete(uploadId);
+      try {
+        if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
+      } catch {
+        // ignore
+      }
+      res.status(400).json({ error: 'Invalid upload destination.' });
+      return;
+    }
+
+    chunkSessions.delete(uploadId);
+    try {
+      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+      fs.renameSync(session.tempPath, targetPath);
+    } catch (err) {
+      console.error('Chunk finalize error:', err);
+      try {
+        if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
+      } catch {
+        // ignore
+      }
+      res.status(500).json({ error: 'Unable to finalize uploaded file. Please try again.' });
+      return;
+    }
+
+    res.json({
+      fileName: session.fileName,
+      storedName,
+      fileUrl: `/api/uploads/${storedName}`,
+      mimeType: session.mimeType,
+      fileSize: session.writtenBytes,
     });
   });
 
@@ -1372,7 +1622,11 @@ async function startServer() {
       return;
     }
     const resolvedPath = path.resolve(UPLOADS_DIR, safeName);
-    if (!resolvedPath.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+    if (
+      !resolvedPath.startsWith(UPLOADS_DIR + path.sep) ||
+      !fs.existsSync(resolvedPath) ||
+      !fs.statSync(resolvedPath).isFile()
+    ) {
       res.status(404).json({ error: 'File not found' });
       return;
     }
@@ -3456,6 +3710,402 @@ async function startServer() {
     emailStore.logs = [];
     saveEmailAutomationStore(emailStore);
     res.json({ ok: true });
+  });
+
+  // =========================================================================
+  // Local Username & Password Authentication (No Firebase Provider Setup Needed)
+  // =========================================================================
+  interface LocalAccountRecord {
+    uid: string;
+    username: string;
+    usernameKey: string;
+    displayName: string;
+    email: string;
+    passwordHash: string;
+    createdAt: string;
+    lastLoginAt: string;
+  }
+
+  interface LocalOrderItem {
+    productId: string;
+    productName: string;
+    categoryName: string;
+    unitPrice: number;
+    quantity: number;
+    lineTotal: number;
+    specifications?: string;
+    files?: { fileName: string; fileUrl: string; mimeType?: string; fileSize?: number }[];
+  }
+
+  interface LocalOrderRecord {
+    id: string;
+    orderCode: string;
+    userId: string;
+    username: string;
+    customerName: string;
+    customerPhone: string;
+    customerEmail: string;
+    fulfillmentType: string;
+    deliveryOption: string;
+    deliveryAddress: string;
+    orderNotes: string;
+    paymentMethod: string;
+    paymentStatus: string;
+    orderStatus: string;
+    subtotal: number;
+    designFee: number;
+    rushFee: number;
+    bulkDiscountAmount: number;
+    bulkDiscountPercent: number;
+    discountAmount: number;
+    deliveryFee: number;
+    totalAmount: number;
+    itemCount: number;
+    items: LocalOrderItem[];
+    generalFiles?: { fileName: string; fileUrl: string; mimeType?: string; fileSize?: number }[];
+    receiptUrl?: string;
+    receiptFileName?: string;
+    receiptMimeType?: string;
+    customerNotification?: string;
+    createdAt: string;
+    updatedAt: string;
+  }
+
+  function loadJsonArray<T>(filePath: string): T[] {
+    try {
+      if (fs.existsSync(filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
+        if (Array.isArray(parsed)) return parsed as T[];
+      }
+    } catch (err) {
+      console.error(`Failed to read ${filePath}:`, err);
+    }
+    return [];
+  }
+
+  function saveJsonArray<T>(filePath: string, data: T[]): void {
+    try {
+      fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+    } catch (err) {
+      console.error(`Failed to save ${filePath}:`, err);
+    }
+  }
+
+  const localAccounts = loadJsonArray<LocalAccountRecord>(LOCAL_ACCOUNTS_FILE);
+  const localOrders = loadJsonArray<LocalOrderRecord>(LOCAL_ORDERS_FILE);
+  const localAuthAttempts = new Map<string, { count: number; resetAt: number }>();
+  const LOCAL_AUTH_WINDOW_MS = 15 * 60 * 1000;
+  const LOCAL_AUTH_MAX_ATTEMPTS = 8;
+
+  function checkLocalAuthRateLimit(key: string): boolean {
+    const now = Date.now();
+    const entry = localAuthAttempts.get(key);
+    if (!entry || entry.resetAt <= now) return true;
+    return entry.count < LOCAL_AUTH_MAX_ATTEMPTS;
+  }
+
+  function recordLocalAuthFailure(key: string): void {
+    const now = Date.now();
+    const entry = localAuthAttempts.get(key);
+    if (!entry || entry.resetAt <= now) {
+      localAuthAttempts.set(key, { count: 1, resetAt: now + LOCAL_AUTH_WINDOW_MS });
+    } else {
+      entry.count += 1;
+    }
+  }
+
+  app.post('/api/local-auth/register', async (req, res) => {
+    const rawUsername = String(req.body?.username || '').trim();
+    const usernameKey = rawUsername.toLowerCase();
+    const password = String(req.body?.password || '');
+    const displayName = String(req.body?.displayName || '').trim().slice(0, 100) || rawUsername;
+    const rawEmail = stripHeaderChars(String(req.body?.email || '')).toLowerCase().slice(0, 160);
+
+    const rateKey = `reg:${req.ip || 'unknown'}`;
+    if (!checkLocalAuthRateLimit(rateKey)) {
+      res.status(429).json({ error: 'Too many signup attempts. Please wait a few minutes and try again.' });
+      return;
+    }
+
+    if (!/^[a-zA-Z0-9._-]{3,32}$/.test(rawUsername)) {
+      recordLocalAuthFailure(rateKey);
+      res.status(400).json({
+        error: 'Username must be 3–32 characters using letters, numbers, dots, underscores, or hyphens.',
+      });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
+      return;
+    }
+    if (rawEmail && !isValidEmailAddress(rawEmail)) {
+      res.status(400).json({ error: 'Please enter a valid email address or leave it blank.' });
+      return;
+    }
+
+    if (localAccounts.some((acc) => acc.usernameKey === usernameKey)) {
+      res.status(409).json({ error: 'That username is already taken. Please choose another one or sign in.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const account: LocalAccountRecord = {
+      uid: `local_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      username: rawUsername,
+      usernameKey,
+      displayName,
+      email: rawEmail,
+      passwordHash: hashPasswordScrypt(password),
+      createdAt: now,
+      lastLoginAt: now,
+    };
+
+    localAccounts.push(account);
+    saveJsonArray(LOCAL_ACCOUNTS_FILE, localAccounts);
+
+    // Trigger welcome email if optional email was provided and provider is configured
+    if (rawEmail && emailStore.settings.welcomeEnabled && !emailStore.sentWelcomeUids.includes(account.uid)) {
+      const vars = {
+        name: displayName,
+        businessName: emailStore.settings.senderName || "JM's Layout and Printing Services",
+      };
+      const subject = interpolateTemplate(emailStore.settings.welcomeSubject, vars);
+      const textBody = interpolateTemplate(emailStore.settings.welcomeBody, vars);
+      const htmlBody = renderBrandedEmailHtml({
+        title: subject,
+        bodyText: textBody,
+        ctaLabel: 'Browse Printing Services',
+        ctaUrl: getBaseUrl(req),
+        businessName: vars.businessName,
+      });
+      void dispatchTransactionalEmail({
+        eventType: 'REGISTERED',
+        recipient: rawEmail,
+        subject,
+        textBody,
+        htmlBody,
+      }).then((result) => {
+        if (result.status === 'SENT' || result.status === 'SKIPPED_NOT_CONFIGURED') {
+          emailStore.sentWelcomeUids.push(account.uid);
+          saveEmailAutomationStore(emailStore);
+        }
+      }).catch(() => {});
+    }
+
+    const token = createLocalSessionToken({
+      uid: account.uid,
+      username: account.username,
+      name: account.displayName,
+      email: account.email,
+    });
+
+    res.status(201).json({
+      token,
+      user: {
+        uid: account.uid,
+        username: account.username,
+        displayName: account.displayName,
+        email: account.email,
+        isLocalCustomer: true,
+      },
+    });
+  });
+
+  app.post('/api/local-auth/login', (req, res) => {
+    const rawUsername = String(req.body?.username || '').trim();
+    const usernameKey = rawUsername.toLowerCase();
+    const password = String(req.body?.password || '');
+
+    const rateKey = `login:${req.ip || 'unknown'}:${usernameKey}`;
+    if (!checkLocalAuthRateLimit(rateKey)) {
+      res.status(429).json({ error: 'Too many failed login attempts. Please wait 15 minutes and try again.' });
+      return;
+    }
+
+    const account = localAccounts.find((acc) => acc.usernameKey === usernameKey);
+    if (!account || !verifyPasswordScrypt(password, account.passwordHash)) {
+      recordLocalAuthFailure(rateKey);
+      res.status(401).json({ error: 'Invalid username or password.' });
+      return;
+    }
+
+    localAuthAttempts.delete(rateKey);
+    account.lastLoginAt = new Date().toISOString();
+    saveJsonArray(LOCAL_ACCOUNTS_FILE, localAccounts);
+
+    const token = createLocalSessionToken({
+      uid: account.uid,
+      username: account.username,
+      name: account.displayName,
+      email: account.email,
+    });
+
+    res.json({
+      token,
+      user: {
+        uid: account.uid,
+        username: account.username,
+        displayName: account.displayName,
+        email: account.email,
+        isLocalCustomer: true,
+      },
+    });
+  });
+
+  app.get('/api/local-auth/me', (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const payload = verifyLocalSessionToken(token);
+    if (!payload) {
+      res.status(401).json({ error: 'Session expired or invalid.' });
+      return;
+    }
+    const account = localAccounts.find((acc) => acc.uid === payload.uid);
+    if (!account) {
+      res.status(401).json({ error: 'Account no longer exists.' });
+      return;
+    }
+    res.json({
+      user: {
+        uid: account.uid,
+        username: account.username,
+        displayName: account.displayName,
+        email: account.email,
+        isLocalCustomer: true,
+      },
+    });
+  });
+
+  // Local customer order submission (persisted in data/local-orders.json)
+  app.post('/api/local-auth/orders', requireAuth, (req: AuthRequest, res) => {
+    if (!req.isLocalCustomer || !req.user?.uid.startsWith('local_')) {
+      res.status(403).json({ error: 'This endpoint is only for username/password customer sessions.' });
+      return;
+    }
+    const uid = req.user.uid;
+    const account = localAccounts.find((acc) => acc.uid === uid);
+    if (!account) {
+      res.status(401).json({ error: 'Account not found.' });
+      return;
+    }
+
+    const body = req.body || {};
+    const itemsRaw = Array.isArray(body.items) ? body.items : [];
+    if (itemsRaw.length === 0) {
+      res.status(400).json({ error: 'Your cart is empty.' });
+      return;
+    }
+
+    const cleanItems: LocalOrderItem[] = itemsRaw.slice(0, 50).map((it: any) => {
+      const qty = Math.max(1, Math.min(10000, Math.round(Number(it.quantity || 1))));
+      const unitPrice = Math.max(0, Number(it.unitPrice || 0));
+      return {
+        productId: String(it.productId || 'custom').slice(0, 80),
+        productName: String(it.productName || 'Printing Service').slice(0, 120),
+        categoryName: String(it.categoryName || 'Printing').slice(0, 80),
+        unitPrice,
+        quantity: qty,
+        lineTotal: unitPrice * qty,
+        specifications: String(it.specifications || '').slice(0, 500),
+        files: Array.isArray(it.files)
+          ? it.files.slice(0, 10).map((f: any) => ({
+              fileName: String(f.fileName || 'file').slice(0, 200),
+              fileUrl: String(f.fileUrl || '').slice(0, 500),
+              mimeType: String(f.mimeType || 'application/octet-stream').slice(0, 120),
+              fileSize: Number(f.fileSize || 0),
+            }))
+          : [],
+      };
+    });
+
+    const isOnlineManual =
+      body.paymentMethod === 'ONLINE_GCASH' || body.paymentMethod === 'ONLINE_MARIBANK';
+    const orderCode =
+      String(body.orderCode || '').trim().toUpperCase().slice(0, 32) ||
+      `JM-2026-${Math.floor(1000 + Math.random() * 9000)}${Date.now().toString().slice(-2)}`;
+    const now = new Date().toISOString();
+
+    const record: LocalOrderRecord = {
+      id: `lorder_${crypto.randomUUID().slice(0, 12)}`,
+      orderCode,
+      userId: uid,
+      username: account.username,
+      customerName: String(body.customerName || account.displayName).trim().slice(0, 120),
+      customerPhone: String(body.customerPhone || '').trim().slice(0, 40),
+      customerEmail: stripHeaderChars(String(body.customerEmail || account.email || '')).slice(0, 160),
+      fulfillmentType: String(body.fulfillmentType || 'PICKUP').slice(0, 20),
+      deliveryOption: String(body.deliveryOption || 'STORE_PICKUP').slice(0, 40),
+      deliveryAddress: String(body.deliveryAddress || '').trim().slice(0, 300),
+      orderNotes: String(body.orderNotes || '').trim().slice(0, 600),
+      paymentMethod: String(body.paymentMethod || 'STORE_PICKUP').slice(0, 40),
+      paymentStatus: isOnlineManual ? 'PENDING VERIFICATION' : 'UNPAID',
+      orderStatus: isOnlineManual ? 'PENDING VERIFICATION' : 'PENDING',
+      subtotal: Math.max(0, Number(body.subtotal || 0)),
+      designFee: Math.max(0, Number(body.designFee || 0)),
+      rushFee: Math.max(0, Number(body.rushFee || 0)),
+      bulkDiscountAmount: Math.max(0, Number(body.bulkDiscountAmount || 0)),
+      bulkDiscountPercent: Math.max(0, Number(body.bulkDiscountPercent || 0)),
+      discountAmount: Math.max(0, Number(body.discountAmount || 0)),
+      deliveryFee: Math.max(0, Number(body.deliveryFee || 0)),
+      totalAmount: Math.max(0, Number(body.totalAmount || 0)),
+      itemCount: cleanItems.reduce((sum, item) => sum + item.quantity, 0),
+      items: cleanItems,
+      generalFiles: Array.isArray(body.generalFiles)
+        ? body.generalFiles.slice(0, 10).map((f: any) => ({
+            fileName: String(f.fileName || 'file').slice(0, 200),
+            fileUrl: String(f.fileUrl || '').slice(0, 500),
+            mimeType: String(f.mimeType || 'application/octet-stream').slice(0, 120),
+            fileSize: Number(f.fileSize || 0),
+          }))
+        : [],
+      receiptUrl: body.receiptUrl ? String(body.receiptUrl).slice(0, 500) : undefined,
+      receiptFileName: body.receiptFileName ? String(body.receiptFileName).slice(0, 200) : undefined,
+      receiptMimeType: body.receiptMimeType ? String(body.receiptMimeType).slice(0, 120) : undefined,
+      customerNotification: isOnlineManual
+        ? 'Receipt uploaded and awaiting admin verification.'
+        : 'Order received. Our team will contact you with updates.',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    localOrders.unshift(record);
+    if (localOrders.length > 500) localOrders.splice(500);
+    saveJsonArray(LOCAL_ORDERS_FILE, localOrders);
+
+    res.status(201).json({ orderId: record.id, orderCode: record.orderCode, order: record });
+  });
+
+  app.get('/api/local-auth/orders', requireAuth, (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const own = localOrders.filter((ord) => ord.userId === uid);
+    res.json({ orders: own });
+  });
+
+  // Admin: Read & update local username/password customer orders
+  app.get('/api/admin/local-orders', requireAdmin, (_req: AuthRequest, res) => {
+    res.json({ orders: localOrders });
+  });
+
+  app.patch('/api/admin/local-orders/:orderId', requireAdmin, (req: AuthRequest, res) => {
+    const orderId = String(req.params.orderId || '').trim();
+    const order = localOrders.find((o) => o.id === orderId);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    const body = req.body || {};
+    if (typeof body.orderStatus === 'string' && VALID_ORDER_STATUS_SET.has(body.orderStatus)) {
+      order.orderStatus = body.orderStatus;
+    }
+    if (typeof body.paymentStatus === 'string') {
+      order.paymentStatus = stripHeaderChars(body.paymentStatus).toUpperCase().slice(0, 40);
+    }
+    if (typeof body.customerNotification === 'string') {
+      order.customerNotification = body.customerNotification.trim().slice(0, 400);
+    }
+    order.updatedAt = new Date().toISOString();
+    saveJsonArray(LOCAL_ORDERS_FILE, localOrders);
+    res.json({ order });
   });
 
   app.use('/api', (_req, res) => {

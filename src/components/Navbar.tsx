@@ -15,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import type { LocalCustomerUser } from '../lib/localAuth';
 import { BUSINESS_LOGO_URL } from '../data/seedCatalog';
 import type { BusinessSettings, SeasonalTheme } from '../types';
 
@@ -47,6 +48,7 @@ interface NavbarProps {
   settings: BusinessSettings;
   theme?: SeasonalTheme;
   user: User | null;
+  localUser?: LocalCustomerUser | null;
   notifications?: ClientNotificationItem[];
   unreadCount?: number;
   onMarkAllNotificationsRead?: () => void;
@@ -62,12 +64,14 @@ export function Navbar({
   settings,
   theme = 'NORMAL',
   user,
+  localUser = null,
   notifications = [],
   unreadCount = 0,
   onMarkAllNotificationsRead,
   onNotificationClick,
   onOpenAuth,
 }: NavbarProps) {
+  const isSignedIn = Boolean(user || localUser);
   const [notifOpen, setNotifOpen] = useState(false);
   const notifRef = useRef<HTMLDivElement>(null);
 
@@ -255,7 +259,7 @@ export function Navbar({
 
           {/* Zone 3: Sign In (guests) + Notifications Bell + Primary Frosted Pill Cart CTA */}
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            {!user && onOpenAuth && (
+            {!isSignedIn && onOpenAuth && (
               <button
                 type="button"
                 onClick={onOpenAuth}
@@ -267,6 +271,21 @@ export function Navbar({
               >
                 <UserIcon className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Sign In</span>
+              </button>
+            )}
+            {!user && localUser && (
+              <button
+                type="button"
+                onClick={() => handleLinkClick('orders')}
+                title={`Signed in as @${localUser.username}`}
+                className={`hidden sm:inline-flex items-center gap-1.5 px-3 h-10 rounded-full text-xs font-semibold border whitespace-nowrap max-w-[140px] ${
+                  theme === 'NEW_YEAR'
+                    ? 'bg-white/10 hover:bg-white/20 border-amber-200/30 text-[#FEF3C7]'
+                    : 'bg-white/75 hover:bg-white border-white/90 text-[#29232A]'
+                }`}
+              >
+                <UserIcon className="w-3.5 h-3.5 shrink-0 text-[#F43F78]" />
+                <span className="truncate">@{localUser.username}</span>
               </button>
             )}
             <div ref={notifRef} className="relative">
@@ -303,10 +322,12 @@ export function Navbar({
                     <div>
                       <h3 className="text-sm font-semibold text-[#29232A]">Notifications</h3>
                       <p className="text-[11px] text-[#89818A]">
-                        {user
+                        {isSignedIn
                           ? unreadCount > 0
                             ? `${unreadCount} unread update${unreadCount === 1 ? '' : 's'}`
-                            : 'All caught up on your orders'
+                            : user
+                              ? 'All caught up on your orders'
+                              : `Signed in as @${localUser?.username}`
                           : 'Sign in for live order updates'}
                       </p>
                     </div>
@@ -322,13 +343,13 @@ export function Navbar({
                     )}
                   </div>
 
-                  {!user ? (
+                  {!isSignedIn ? (
                     <div className="p-5 text-center space-y-3">
                       <div className="w-11 h-11 rounded-full bg-[#FCE4EC] text-[#F43F78] flex items-center justify-center mx-auto">
                         <Bell className="w-5 h-5" />
                       </div>
                       <p className="text-xs text-[#89818A] leading-relaxed">
-                        Sign in with Facebook, Google, or email &amp; password to receive instant alerts when your order status changes, payments are verified, or layout proofs are ready.
+                        Sign in with Username &amp; Password, Facebook, or Google to track your print orders and receive updates.
                       </p>
                       <button
                         type="button"
@@ -396,7 +417,7 @@ export function Navbar({
                     </div>
                   )}
 
-                  {user && (
+                  {isSignedIn && (
                     <div className="px-4 py-2.5 border-t border-[#FCE4EC] bg-[#FFF9FC]/80 flex items-center justify-between gap-2">
                       <button
                         type="button"

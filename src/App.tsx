@@ -3,6 +3,13 @@ import { AlertCircle, Check, CheckCircle2, Download, MessageCircle, Printer, Sho
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { auth, authFetch, consumeRedirectSignInResult, parseJsonResponse, testConnection } from './lib/firebase';
 import {
+  clearLocalAuthSession,
+  getSavedLocalUser,
+  subscribeLocalAuthChange,
+  verifyLocalSessionOnBoot,
+  type LocalCustomerUser,
+} from './lib/localAuth';
+import {
   fetchCategories,
   fetchProducts,
   fetchPublicPromoBannerFirestore,
@@ -65,6 +72,7 @@ import {
 
 function MainApp() {
   const [user, setUser] = useState<User | null>(null);
+  const [localUser, setLocalUser] = useState<LocalCustomerUser | null>(() => getSavedLocalUser());
 
   const [activeRoute, setActiveRoute] = useState<ActiveRoute>(() => {
     return window.location.pathname === '/admin' ? 'admin' : 'home';
@@ -197,8 +205,23 @@ function MainApp() {
     void consumeRedirectSignInResult().catch(() => null);
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
+      if (firebaseUser) {
+        clearLocalAuthSession();
+        setLocalUser(null);
+      }
     });
-    return unsubscribe;
+    const unsubLocal = subscribeLocalAuthChange(() => {
+      setLocalUser(getSavedLocalUser());
+    });
+    void verifyLocalSessionOnBoot().then((verified) => {
+      if (verified && !auth.currentUser) {
+        setLocalUser(verified);
+      }
+    });
+    return () => {
+      unsubscribe();
+      unsubLocal();
+    };
   }, []);
 
   useEffect(() => {
@@ -735,6 +758,7 @@ function MainApp() {
         settings={settings}
         theme={activeRoute === 'admin' ? 'NORMAL' : activeTheme}
         user={user}
+        localUser={user ? null : localUser}
         notifications={clientNotifications}
         unreadCount={unreadNotifCount}
         onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
@@ -805,6 +829,7 @@ function MainApp() {
           >
           <OrderTrackingView
             user={user}
+            localUser={user ? null : localUser}
             settings={settings}
             onGoToAdmin={() => handleNavigate('admin')}
             onOpenAuth={() => setAuthModalOpen(true)}
@@ -1125,6 +1150,7 @@ function MainApp() {
           <ServiceOrderModal
             product={selectedProduct}
             user={user}
+            localUser={user ? null : localUser}
             isFavorite={favorites.includes(selectedProduct.id)}
             onToggleFavorite={handleToggleFavorite}
             onClose={() => setSelectedProduct(null)}
@@ -1181,6 +1207,7 @@ function MainApp() {
             settings={settings}
             promoBanner={promoBanner}
             user={user}
+            localUser={user ? null : localUser}
             onOrderCreated={handleOrderCreated}
             onOpenAuth={() => setAuthModalOpen(true)}
           />

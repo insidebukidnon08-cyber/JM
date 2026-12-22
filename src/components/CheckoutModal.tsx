@@ -26,6 +26,8 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { authFetch, parseJsonResponse } from '../lib/firebase';
+import type { LocalCustomerUser } from '../lib/localAuth';
+import { uploadCustomerFile } from '../lib/uploadFile';
 import {
   evaluateFbReturn,
   markFbPageOpened,
@@ -64,6 +66,7 @@ interface CheckoutModalProps {
   settings: BusinessSettings;
   promoBanner: PublicPromoBannerInfo | null;
   user: User | null;
+  localUser?: LocalCustomerUser | null;
   onOpenAuth?: () => void;
   onOrderCreated: (result: {
     orderId: string;
@@ -90,13 +93,15 @@ export function CheckoutModal({
   settings,
   promoBanner,
   user,
+  localUser = null,
   onOpenAuth,
   onOrderCreated,
 }: CheckoutModalProps) {
+  const isSignedIn = Boolean(user || localUser);
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [fullName, setFullName] = useState(user?.displayName || '');
+  const [fullName, setFullName] = useState(user?.displayName || localUser?.displayName || '');
   const [phone, setPhone] = useState('');
-  const [email, setEmail] = useState(user?.email || '');
+  const [email, setEmail] = useState(user?.email || localUser?.email || '');
   const [orderNotes, setOrderNotes] = useState('');
   const [generalFiles, setGeneralFiles] = useState<UploadedFileMeta[]>([]);
   const [uploadingDesign, setUploadingDesign] = useState(false);
@@ -130,10 +135,14 @@ export function CheckoutModal({
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!user) return;
-    if (user.displayName) setFullName((prev) => prev || user.displayName || '');
-    if (user.email) setEmail((prev) => prev || user.email || '');
-  }, [user]);
+    if (user) {
+      if (user.displayName) setFullName((prev) => prev || user.displayName || '');
+      if (user.email) setEmail((prev) => prev || user.email || '');
+    } else if (localUser) {
+      if (localUser.displayName) setFullName((prev) => prev || localUser.displayName);
+      if (localUser.email) setEmail((prev) => prev || localUser.email);
+    }
+  }, [user, localUser]);
 
   useEffect(() => {
     if (!open) return;
@@ -153,6 +162,10 @@ export function CheckoutModal({
 
     if (!user) {
       setStep(alreadyVisited ? 2 : 1);
+      if (localUser) {
+        if (localUser.displayName) setFullName((prev) => prev || localUser.displayName);
+        if (localUser.email) setEmail((prev) => prev || localUser.email);
+      }
       return () => {
         cancelled = true;
       };
@@ -177,7 +190,7 @@ export function CheckoutModal({
     return () => {
       cancelled = true;
     };
-  }, [open, user]);
+  }, [open, user, localUser]);
 
   useEffect(() => {
     if (!open) return;
@@ -383,7 +396,11 @@ export function CheckoutModal({
   const handleApplyPromo = async () => {
     setPromoError('');
     if (!user) {
-      setPromoError('Please sign in with Google first to apply a promo code.');
+      setPromoError(
+        localUser
+          ? 'Promo codes require a Facebook or Google sign-in.'
+          : 'Please sign in first to apply a promo code.',
+      );
       return;
     }
     if (!promoCodeInput.trim()) {
@@ -446,13 +463,14 @@ export function CheckoutModal({
   };
 
   const handleGeneralFilesUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const selected = Array.from(e.target.files || []);
-    e.target.value = '';
+    const input = e.currentTarget;
+    const selected = Array.from(input.files || []);
     if (selected.length === 0) return;
     setError('');
 
     const remainingSlots = Math.max(0, 10 - generalFiles.length);
     if (remainingSlots <= 0) {
+      input.value = '';
       setError('You can attach up to 10 additional files per order.');
       return;
     }
@@ -464,11 +482,13 @@ export function CheckoutModal({
       return !allowedExt.has(ext);
     });
     if (invalid) {
+      input.value = '';
       setError(`Unsupported file type: ${invalid.name}. Please upload JPG, PNG, PDF, SVG, AI, PSD, or DOC files.`);
       return;
     }
 
-    if (!user) {
+    if (!isSignedIn) {
+      input.value = '';
       setError('Please sign in first to upload your design files.');
       onOpenAuth?.();
       return;
@@ -478,40 +498,33 @@ export function CheckoutModal({
     try {
       const uploaded: UploadedFileMeta[] = [];
       for (const file of toUpload) {
-        const formData = new FormData();
-        formData.append('file', file);
-        const resp = await authFetch('/api/uploads/design', {
-          method: 'POST',
-          body: formData,
-        });
-        const json = await parseJsonResponse<UploadedFileMeta & { error?: string }>(
-          resp,
-          `Failed to upload ${file.name} because the upload server is unavailable.`,
-        );
-        if (!resp.ok || !json) throw new Error(json?.error || `Failed to upload ${file.name}`);
-        uploaded.push(json);
+        const result = await uploadCustomerFile(file, 'design');
+        uploaded.push(result);
       }
       setGeneralFiles((prev) => [...prev, ...uploaded].slice(0, 10));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to upload design file(s).');
     } finally {
+      input.value = '';
       setUploadingDesign(false);
     }
   };
 
   const handleReceiptUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
+    const input = e.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
     setError('');
 
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
     if (!['jpg', 'jpeg', 'png', 'pdf'].includes(ext)) {
+      input.value = '';
       setError('Only JPG, PNG, and PDF payment receipts are allowed.');
       return;
     }
 
-    if (!user) {
+    if (!isSignedIn) {
+      input.value = '';
       setError('Please sign in first to upload your payment receipt.');
       onOpenAuth?.();
       return;
@@ -523,25 +536,16 @@ export function CheckoutModal({
     }
     setReceiptPreviewUrl(localPreview);
 
-    const formData = new FormData();
-    formData.append('file', file);
     setUploadingReceipt(true);
     try {
-      const resp = await authFetch('/api/uploads/receipt', {
-        method: 'POST',
-        body: formData,
-      });
-      const json = await parseJsonResponse<UploadedFileMeta & { error?: string }>(
-        resp,
-        'Receipt upload failed because the upload server is unavailable.',
-      );
-      if (!resp.ok || !json) throw new Error(json?.error || 'Receipt upload failed');
-      setReceiptFile(json);
+      const uploaded = await uploadCustomerFile(file, 'receipt');
+      setReceiptFile(uploaded);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to upload payment receipt.');
       setReceiptFile(null);
       setReceiptPreviewUrl('');
     } finally {
+      input.value = '';
       setUploadingReceipt(false);
     }
   };
@@ -566,8 +570,8 @@ export function CheckoutModal({
       );
       return;
     }
-    if (!user) {
-      setError('Please sign in with Google above to continue.');
+    if (!isSignedIn) {
+      setError('Please sign in above to continue.');
       return;
     }
     if (moqViolations.length > 0) {
@@ -588,8 +592,8 @@ export function CheckoutModal({
     e.preventDefault();
     setError('');
 
-    if (!user) {
-      setError('Please sign in with Google so we can secure your order and tracking record.');
+    if (!isSignedIn) {
+      setError('Please sign in so we can secure your order and tracking record.');
       return;
     }
     if (!fbVisitCompleted) {
@@ -636,14 +640,6 @@ export function CheckoutModal({
     setSubmitting(true);
     let promoRedemptionId = '';
     try {
-      await syncCustomerProfile({
-        uid: user.uid,
-        fullName: fullName.trim(),
-        email: email.trim(),
-        phone: phone.trim(),
-        address: deliveryAddress.trim(),
-      });
-
       const itemsWithFallbackFile = items.map((item, idx) =>
         idx === 0 && !item.uploadedFile && (!item.uploadedFiles || item.uploadedFiles.length === 0) && generalFiles.length > 0
           ? { ...item, uploadedFile: generalFiles[0] }
@@ -656,91 +652,177 @@ export function CheckoutModal({
       let serverDiscount = 0;
       let serverFinalTotal = totalAmount;
       let appliedCode = '';
+      let orderId = '';
+      let orderCode = generatedOrderCode;
+      let effectivePaymentMethod: PaymentMethod = resolvedPaymentMethod;
 
-      if (appliedPromo?.valid && appliedPromo.promoCode) {
-        if (appliedPromo.requiresFbFollow && !fbVisitCompleted) {
-          setError(
-            "Please visit and follow JM's Layout and Printing Services on Facebook to use this promo code.",
+      if (user) {
+        await syncCustomerProfile({
+          uid: user.uid,
+          fullName: fullName.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
+          address: deliveryAddress.trim(),
+        });
+
+        if (appliedPromo?.valid && appliedPromo.promoCode) {
+          if (appliedPromo.requiresFbFollow && !fbVisitCompleted) {
+            setError(
+              "Please visit and follow JM's Layout and Printing Services on Facebook to use this promo code.",
+            );
+            setSubmitting(false);
+            return;
+          }
+          const redeemResult = await redeemPromoCodeFirestore({
+            code: appliedPromo.promoCode,
+            userId: user.uid,
+            customerName: fullName.trim(),
+            customerEmail: email.trim(),
+            orderCode: generatedOrderCode,
+            subtotal,
+            deliveryFee,
+            fbFollowConfirmed: true,
+          });
+          promoRedemptionId = redeemResult.redemptionId;
+          serverDiscount = Number(redeemResult.discountAmount || 0);
+          serverFinalTotal = Math.max(
+            0,
+            subtotal + designFee + rushFee - bulkDiscountAmount - serverDiscount + deliveryFee,
           );
-          setSubmitting(false);
-          return;
+          appliedCode = redeemResult.promoCode;
         }
-        const redeemResult = await redeemPromoCodeFirestore({
-          code: appliedPromo.promoCode,
+
+        effectivePaymentMethod =
+          mainPayment === 'ONLINE' && serverFinalTotal === 0 && !receiptFile?.fileUrl
+            ? 'STORE_PICKUP'
+            : resolvedPaymentMethod;
+
+        const created = await createPrintOrder({
+          orderCode: generatedOrderCode,
           userId: user.uid,
           customerName: fullName.trim(),
+          customerPhone: phone.trim(),
           customerEmail: email.trim(),
-          orderCode: generatedOrderCode,
+          fulfillmentType,
+          deliveryOption: activeDeliveryOption,
+          deliveryAddress:
+            fulfillmentType === 'DELIVERY'
+              ? deliveryAddress.trim()
+              : `STORE PICKUP: ${pickupLocation}`,
+          orderNotes: orderNotes.trim(),
+          paymentMethod: effectivePaymentMethod,
           subtotal,
-          deliveryFee,
+          customLayoutRequested,
+          designFee,
+          rushOrderRequested,
+          rushFee,
+          bulkDiscountAmount,
+          bulkDiscountPercent,
+          discountAmount: serverDiscount,
+          promoCode: appliedCode || undefined,
+          promoRedemptionId: promoRedemptionId || undefined,
           fbFollowConfirmed: true,
-        });
-        promoRedemptionId = redeemResult.redemptionId;
-        serverDiscount = Number(redeemResult.discountAmount || 0);
-        serverFinalTotal = Math.max(
-          0,
-          subtotal + designFee + rushFee - bulkDiscountAmount - serverDiscount + deliveryFee,
-        );
-        appliedCode = redeemResult.promoCode;
-      }
-
-      const effectivePaymentMethod: PaymentMethod =
-        mainPayment === 'ONLINE' && serverFinalTotal === 0 && !receiptFile?.fileUrl
-          ? 'STORE_PICKUP'
-          : resolvedPaymentMethod;
-
-      const { orderId, orderCode } = await createPrintOrder({
-        orderCode: generatedOrderCode,
-        userId: user.uid,
-        customerName: fullName.trim(),
-        customerPhone: phone.trim(),
-        customerEmail: email.trim(),
-        fulfillmentType,
-        deliveryOption: activeDeliveryOption,
-        deliveryAddress:
-          fulfillmentType === 'DELIVERY'
-            ? deliveryAddress.trim()
-            : `STORE PICKUP: ${pickupLocation}`,
-        orderNotes: orderNotes.trim(),
-        paymentMethod: effectivePaymentMethod,
-        subtotal,
-        customLayoutRequested,
-        designFee,
-        rushOrderRequested,
-        rushFee,
-        bulkDiscountAmount,
-        bulkDiscountPercent,
-        discountAmount: serverDiscount,
-        promoCode: appliedCode || undefined,
-        promoRedemptionId: promoRedemptionId || undefined,
-        fbFollowConfirmed: true,
-        deliveryFee,
-        deliveryFeeConfirmed: activeDeliveryOption !== 'JNT_EXPRESS',
-        totalAmount: serverFinalTotal,
-        items: itemsWithFallbackFile,
-        generalFiles,
-        receiptFile: mainPayment === 'ONLINE' && serverFinalTotal > 0 ? receiptFile : null,
-      });
-
-      const isOnlineManualOrder =
-        effectivePaymentMethod === 'ONLINE_GCASH' ||
-        effectivePaymentMethod === 'ONLINE_MARIBANK';
-      void authFetch('/api/email/order-placed', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          orderCode,
-          customerName: fullName.trim(),
-          orderStatus: isOnlineManualOrder ? 'PENDING VERIFICATION' : 'PENDING',
-          paymentStatus: isOnlineManualOrder ? 'PENDING VERIFICATION' : 'UNPAID',
+          deliveryFee,
+          deliveryFeeConfirmed: activeDeliveryOption !== 'JNT_EXPRESS',
           totalAmount: serverFinalTotal,
-          note: isOnlineManualOrder
-            ? 'Receipt uploaded and awaiting admin verification.'
-            : effectivePaymentMethod === 'STORE_PICKUP'
-              ? 'Order received for Store Pickup. Payment is due upon pickup.'
-              : 'Order received. Our team will contact you with updates.',
-        }),
-      }).catch(() => {});
+          items: itemsWithFallbackFile,
+          generalFiles,
+          receiptFile: mainPayment === 'ONLINE' && serverFinalTotal > 0 ? receiptFile : null,
+        });
+        orderId = created.orderId;
+        orderCode = created.orderCode;
+
+        const isOnlineManualOrder =
+          effectivePaymentMethod === 'ONLINE_GCASH' ||
+          effectivePaymentMethod === 'ONLINE_MARIBANK';
+        if (user.email) {
+          void authFetch('/api/email/order-placed', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              orderCode,
+              customerName: fullName.trim(),
+              orderStatus: isOnlineManualOrder ? 'PENDING VERIFICATION' : 'PENDING',
+              paymentStatus: isOnlineManualOrder ? 'PENDING VERIFICATION' : 'UNPAID',
+              totalAmount: serverFinalTotal,
+              note: isOnlineManualOrder
+                ? 'Receipt uploaded and awaiting admin verification.'
+                : effectivePaymentMethod === 'STORE_PICKUP'
+                  ? 'Order received for Store Pickup. Payment is due upon pickup.'
+                  : 'Order received. Our team will contact you with updates.',
+            }),
+          }).catch(() => {});
+        }
+      } else {
+        effectivePaymentMethod =
+          mainPayment === 'ONLINE' && totalAmount === 0 && !receiptFile?.fileUrl
+            ? 'STORE_PICKUP'
+            : resolvedPaymentMethod;
+        const resp = await authFetch('/api/local-auth/orders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            orderCode: generatedOrderCode,
+            customerName: fullName.trim(),
+            customerPhone: phone.trim(),
+            customerEmail: email.trim(),
+            fulfillmentType,
+            deliveryOption: activeDeliveryOption,
+            deliveryAddress:
+              fulfillmentType === 'DELIVERY'
+                ? deliveryAddress.trim()
+                : `STORE PICKUP: ${pickupLocation}`,
+            orderNotes: orderNotes.trim(),
+            paymentMethod: effectivePaymentMethod,
+            subtotal,
+            designFee,
+            rushFee,
+            bulkDiscountAmount,
+            bulkDiscountPercent,
+            discountAmount: 0,
+            deliveryFee,
+            totalAmount,
+            items: itemsWithFallbackFile.map((it) => ({
+              productId: it.product.id,
+              productName: it.product.name,
+              categoryName: it.product.categoryName || 'Printing',
+              unitPrice: Number(it.product.basePrice || 0),
+              quantity: it.quantity,
+              specifications: it.specifications || '',
+              files: (it.uploadedFiles && it.uploadedFiles.length > 0
+                ? it.uploadedFiles
+                : it.uploadedFile
+                  ? [it.uploadedFile]
+                  : []
+              ).map((f) => ({
+                fileName: f.fileName,
+                fileUrl: f.fileUrl,
+                mimeType: f.mimeType,
+                fileSize: f.fileSize,
+              })),
+            })),
+            generalFiles: generalFiles.map((f) => ({
+              fileName: f.fileName,
+              fileUrl: f.fileUrl,
+              mimeType: f.mimeType,
+              fileSize: f.fileSize,
+            })),
+            receiptUrl: mainPayment === 'ONLINE' && totalAmount > 0 ? receiptFile?.fileUrl : undefined,
+            receiptFileName: mainPayment === 'ONLINE' && totalAmount > 0 ? receiptFile?.fileName : undefined,
+            receiptMimeType: mainPayment === 'ONLINE' && totalAmount > 0 ? receiptFile?.mimeType : undefined,
+          }),
+        });
+        const json = await parseJsonResponse<{
+          orderId?: string;
+          orderCode?: string;
+          error?: string;
+        }>(resp, 'Unable to submit order because the server is unavailable.');
+        if (!resp.ok || !json?.orderId || !json?.orderCode) {
+          throw new Error(json?.error || 'Unable to place order. Please try again.');
+        }
+        orderId = json.orderId;
+        orderCode = json.orderCode;
+      }
 
       setAppliedPromo(null);
       setPromoCodeInput('');
@@ -849,14 +931,14 @@ export function CheckoutModal({
           <div className="lg:col-span-7 p-6 space-y-5">
             {step === 1 && (
               <div className="space-y-4 animate-fade-slide-up">
-                {!user ? (
+                {!isSignedIn ? (
                   <div className="p-4 rounded-2xl border border-[#F8A8C5] bg-[#FCE4EC]/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <p className="text-sm font-semibold text-[#29232A]">
                         Sign in to place your order
                       </p>
                       <p className="text-xs text-[#89818A] mt-0.5">
-                        Sign in with Facebook, Google, or email &amp; password to save your order and track live status.
+                        Sign in with Username &amp; Password, Facebook, or Google to save your order and track live status.
                       </p>
                     </div>
                     <button
@@ -870,7 +952,7 @@ export function CheckoutModal({
                 ) : (
                   <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-[#FCE4EC] text-xs text-emerald-700 font-medium">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>Signed in as {user.email}</span>
+                    <span>Signed in as {user ? user.email : `@${localUser?.username}`}</span>
                   </div>
                 )}
 
@@ -982,7 +1064,7 @@ export function CheckoutModal({
 
             {step === 2 && (
               <div className="space-y-4 animate-fade-slide-up">
-                {!user ? (
+                {!isSignedIn ? (
                   <div className="p-4 rounded-2xl border border-[#F8A8C5] bg-[#FCE4EC]/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <p className="text-sm font-semibold text-[#29232A]">
@@ -1004,7 +1086,7 @@ export function CheckoutModal({
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white border border-[#FCE4EC] text-xs text-emerald-700 font-medium">
                       <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>Signed in as {user.email}</span>
+                      <span>Signed in as {user ? user.email : `@${localUser?.username}`}</span>
                     </div>
                     {fbVisitCompleted && (
                       <button

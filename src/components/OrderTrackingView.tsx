@@ -24,6 +24,11 @@ import {
   parseJsonResponse,
 } from '../lib/firebase';
 import {
+  clearLocalAuthSession,
+  type LocalCustomerUser,
+} from '../lib/localAuth';
+import { uploadCustomerFile } from '../lib/uploadFile';
+import {
   fetchCustomerOrders,
   fetchOrderItems,
   fetchProofHistory,
@@ -43,6 +48,7 @@ import {
 
 interface OrderTrackingViewProps {
   user: User | null;
+  localUser?: LocalCustomerUser | null;
   settings: BusinessSettings;
   onGoToAdmin?: () => void;
   onOpenAuth?: () => void;
@@ -70,11 +76,13 @@ function formatPickupDate(raw?: string): string {
 
 export function OrderTrackingView({
   user,
+  localUser = null,
   settings,
   onGoToAdmin,
   onOpenAuth,
   onReorder,
 }: OrderTrackingViewProps) {
+  const isSignedIn = Boolean(user || localUser);
   const [myOrders, setMyOrders] = useState<OrderRecord[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
@@ -93,21 +101,141 @@ export function OrderTrackingView({
   const messengerUrl = settings.messengerUrl || 'https://m.me/';
 
   const reloadCustomerOrders = async () => {
-    if (!user) return;
+    if (!user && !localUser) {
+      setMyOrders([]);
+      return;
+    }
     setLoadingOrders(true);
     try {
-      const orders = await fetchCustomerOrders(user.uid);
-      setMyOrders(orders);
+      if (user) {
+        const orders = await fetchCustomerOrders(user.uid);
+        setMyOrders(orders);
+      } else if (localUser) {
+        const resp = await authFetch('/api/local-auth/orders');
+        const json = await parseJsonResponse<{
+          orders?: Array<{
+            id: string;
+            orderCode: string;
+            userId: string;
+            customerName: string;
+            customerPhone: string;
+            customerEmail: string;
+            fulfillmentType: OrderRecord['fulfillmentType'];
+            deliveryOption?: OrderRecord['deliveryOption'];
+            deliveryAddress?: string;
+            orderNotes?: string;
+            paymentMethod: OrderRecord['paymentMethod'];
+            paymentStatus: OrderRecord['paymentStatus'];
+            orderStatus: OrderRecord['orderStatus'];
+            subtotal: number;
+            designFee?: number;
+            rushFee?: number;
+            bulkDiscountAmount?: number;
+            bulkDiscountPercent?: number;
+            discountAmount?: number;
+            deliveryFee: number;
+            totalAmount: number;
+            itemCount: number;
+            items?: Array<{
+              productId: string;
+              productName: string;
+              categoryName: string;
+              unitPrice: number;
+              quantity: number;
+              lineTotal: number;
+              specifications?: string;
+              files?: Array<{
+                fileName: string;
+                fileUrl: string;
+                mimeType?: string;
+                fileSize?: number;
+              }>;
+            }>;
+            generalFiles?: OrderRecord['generalFiles'];
+            receiptUrl?: string;
+            receiptFileName?: string;
+            receiptMimeType?: string;
+            customerNotification?: string;
+            createdAt?: string;
+            updatedAt?: string;
+          }>;
+          error?: string;
+        }>(resp, 'Unable to load your orders right now.');
+        if (!resp.ok || !json) {
+          throw new Error(json?.error || 'Unable to load your orders right now.');
+        }
+        const itemsByOrder: Record<string, OrderItemRecord[]> = {};
+        const mappedOrders: OrderRecord[] = (json.orders || []).map((ord) => {
+          const mappedItems: OrderItemRecord[] = (ord.items || []).map((it, idx) => ({
+            id: `${ord.id}_item_${idx}`,
+            orderId: ord.id,
+            userId: ord.userId,
+            productId: it.productId,
+            productName: it.productName,
+            categoryName: it.categoryName,
+            unitPrice: Number(it.unitPrice || 0),
+            quantity: Number(it.quantity || 1),
+            lineTotal: Number(it.lineTotal || 0),
+            specifications: it.specifications,
+            files: (it.files || []).map((f) => ({
+              fileName: f.fileName,
+              fileUrl: f.fileUrl,
+              mimeType: f.mimeType,
+              fileSize: f.fileSize,
+            })),
+          }));
+          itemsByOrder[ord.id] = mappedItems;
+          return {
+            id: ord.id,
+            orderCode: ord.orderCode,
+            userId: ord.userId,
+            customerName: ord.customerName,
+            customerPhone: ord.customerPhone,
+            customerEmail: ord.customerEmail,
+            fulfillmentType: ord.fulfillmentType,
+            deliveryOption: ord.deliveryOption,
+            deliveryAddress: ord.deliveryAddress,
+            orderNotes: ord.orderNotes,
+            paymentMethod: ord.paymentMethod,
+            paymentStatus: ord.paymentStatus,
+            orderStatus: ord.orderStatus,
+            subtotal: Number(ord.subtotal || 0),
+            designFee: ord.designFee,
+            rushFee: ord.rushFee,
+            bulkDiscountAmount: ord.bulkDiscountAmount,
+            bulkDiscountPercent: ord.bulkDiscountPercent,
+            discountAmount: ord.discountAmount,
+            deliveryFee: Number(ord.deliveryFee || 0),
+            deliveryFeeConfirmed: ord.deliveryOption !== 'JNT_EXPRESS',
+            totalAmount: Number(ord.totalAmount || 0),
+            itemCount: Number(ord.itemCount || 0),
+            generalFiles: ord.generalFiles,
+            receiptUrl: ord.receiptUrl,
+            receiptFileName: ord.receiptFileName,
+            receiptMimeType: ord.receiptMimeType,
+            customerNotification: ord.customerNotification,
+            createdAt: ord.createdAt,
+            updatedAt: ord.updatedAt,
+            items: mappedItems,
+          };
+        });
+        setOrderItemsMap((prev) => ({ ...prev, ...itemsByOrder }));
+        setMyOrders(mappedOrders);
+      }
+    } catch (err) {
+      setOrdersError(err instanceof Error ? err.message : 'Unable to load orders.');
     } finally {
       setLoadingOrders(false);
     }
   };
 
   useEffect(() => {
-    if (user) {
-      reloadCustomerOrders();
+    if (user || localUser) {
+      void reloadCustomerOrders();
+    } else {
+      setMyOrders([]);
     }
-  }, [user]);
+  }, [user, localUser]);
 
   const handleToggleOrderItems = async (orderId: string) => {
     if (expandedOrderId === orderId) {
@@ -115,6 +243,9 @@ export function OrderTrackingView({
       return;
     }
     setExpandedOrderId(orderId);
+    if (orderId.startsWith('lorder_')) {
+      return;
+    }
     const tasks: Promise<void>[] = [];
     if (!orderItemsMap[orderId]) {
       tasks.push(
@@ -134,47 +265,37 @@ export function OrderTrackingView({
   };
 
   const handleReuploadReceipt = async (order: OrderRecord, e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !user) return;
+    const input = e.currentTarget;
+    const file = input.files?.[0];
+    if (!file || !user) {
+      input.value = '';
+      return;
+    }
     setOrdersError('');
     setOrdersSuccess('');
 
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
     if (!['jpg', 'jpeg', 'png', 'pdf'].includes(ext)) {
+      input.value = '';
       setOrdersError('Only JPG, PNG, and PDF payment receipts are allowed.');
       return;
     }
 
-    const formData = new FormData();
-    formData.append('file', file);
     setUploadingForOrderId(order.id);
     try {
-      const resp = await authFetch('/api/uploads/receipt', {
-        method: 'POST',
-        body: formData,
-      });
-      const json = await parseJsonResponse<{
-        error?: string;
-        fileName: string;
-        storedName: string;
-        fileUrl: string;
-        mimeType: string;
-        fileSize: number;
-      }>(resp, 'Receipt upload failed because the upload server is unavailable.');
-      if (!resp.ok || !json) throw new Error(json?.error || 'Receipt upload failed');
-
+      const uploaded = await uploadCustomerFile(file, 'receipt');
       await resubmitPaymentReceipt({
         orderId: order.id,
         orderCode: order.orderCode,
         userId: user.uid,
-        receiptFile: json,
+        receiptFile: uploaded,
       });
       await reloadCustomerOrders();
       setOrdersSuccess(`Receipt uploaded for ${order.orderCode}. Status is now PENDING VERIFICATION.`);
     } catch (err) {
       setOrdersError(err instanceof Error ? err.message : 'Failed to upload receipt');
     } finally {
+      input.value = '';
       setUploadingForOrderId(null);
     }
   };
@@ -185,7 +306,7 @@ export function OrderTrackingView({
     setReorderingId(order.id);
     try {
       let items = orderItemsMap[order.id];
-      if (!items) {
+      if (!items && !order.id.startsWith('lorder_')) {
         items = await fetchOrderItems(order.id);
         setOrderItemsMap((prev) => ({ ...prev, [order.id]: items }));
       }
@@ -307,10 +428,16 @@ export function OrderTrackingView({
               <span>Admin Portal</span>
             </button>
           )}
-          {user && (
+          {isSignedIn && (
             <button
               type="button"
-              onClick={() => logOut()}
+              onClick={() => {
+                if (user) {
+                  void logOut();
+                } else {
+                  clearLocalAuthSession();
+                }
+              }}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#FCE4EC]/70 text-xs font-medium text-[#F43F78]"
             >
               <LogOut className="w-3.5 h-3.5" />
@@ -331,7 +458,7 @@ export function OrderTrackingView({
         </div>
       )}
 
-      {!user ? (
+      {!isSignedIn ? (
         <div className="pink-card rounded-[28px] p-10 text-center space-y-4">
           <div className="w-14 h-14 rounded-full bg-[#FCE4EC] text-[#F43F78] flex items-center justify-center mx-auto">
             <Package className="w-7 h-7" />
@@ -350,14 +477,14 @@ export function OrderTrackingView({
             }}
             className="pink-btn-primary px-6 py-3 rounded-full text-sm font-medium"
           >
-            Sign In (Facebook, Google, or Email)
+            Sign In (Username, Facebook, or Google)
           </button>
         </div>
       ) : (
         <>
           {/* Profile Summary Card */}
           <div className="pink-card rounded-2xl p-4 flex items-center gap-3.5">
-            {user.photoURL ? (
+            {user?.photoURL ? (
               <img
                 src={user.photoURL}
                 alt={user.displayName || 'Customer'}
@@ -366,14 +493,24 @@ export function OrderTrackingView({
               />
             ) : (
               <div className="w-11 h-11 rounded-full bg-[#FCE4EC] text-[#F43F78] flex items-center justify-center font-semibold">
-                {(user.displayName || user.email || 'C')[0].toUpperCase()}
+                {(
+                  user?.displayName ||
+                  user?.email ||
+                  localUser?.displayName ||
+                  localUser?.username ||
+                  'C'
+                )[0].toUpperCase()}
               </div>
             )}
             <div>
               <p className="text-sm font-semibold text-[#29232A]">
-                {user.displayName || 'Customer Account'}
+                {user?.displayName || localUser?.displayName || 'Customer Account'}
               </p>
-              <p className="text-xs text-[#89818A]">{user.email}</p>
+              <p className="text-xs text-[#89818A]">
+                {user
+                  ? user.email
+                  : `@${localUser?.username}${localUser?.email ? ` · ${localUser.email}` : ''}`}
+              </p>
             </div>
           </div>
 
@@ -397,6 +534,7 @@ export function OrderTrackingView({
                 const items = orderItemsMap[order.id] || [];
                 const isRejected = order.paymentStatus === 'REJECTED';
                 const canReupload =
+                  !order.id.startsWith('lorder_') &&
                   (order.paymentMethod === 'ONLINE_GCASH' ||
                     order.paymentMethod === 'ONLINE_MARIBANK') &&
                   (order.paymentStatus === 'REJECTED' || order.paymentStatus === 'UNPAID') &&
